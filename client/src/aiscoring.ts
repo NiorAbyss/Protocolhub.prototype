@@ -17,8 +17,8 @@ export interface AiScore {
   confidence:          number;       // 0–100 — how many rule buckets fired vs possible
   signals:             Signal[];     // up to 6 bullet reasons, grouped by category
   disclaimer:          string;
-  direction:           'BUY' | 'SELL' | 'NEUTRAL';
-  directionConfidence: number;       // 50–100 — how sure the AI is of the direction
+  direction:           'BUY pressure' | 'SELL pressure' | 'NEUTRAL';
+  directionConfidence: number;       // 60–100 — how sure the AI is of the direction
 }
 
 export interface Signal {
