@@ -932,32 +932,87 @@ function rssTimeAgo(isoDate?: string): string {
   return `${Math.floor(hrs / 24)} days ago`;
 }
 
+function cleanHtml(input: string): string {
+  let raw = input || '';
+
+  // Some feeds send escaped HTML (&lt;p&gt;) — unescape it first
+  if (!/<[a-z]/i.test(raw) && /&lt;[a-z]/i.test(raw)) {
+    raw = raw.replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+  }
+
+  return raw
+    .replace(/<!\[CDATA\[|\]\]>/g, '')
+    .replace(/<(script|style|figure|iframe|noscript)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<img[^>]*>/gi, '')
+    .replace(/<\/(p|div|h[1-6]|li|blockquote|ul|ol)>/gi, '\n\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&quot;/g, '"')
+    .replace(/&#8217;|&#39;|&rsquo;|&#x27;/g, "'")
+    .replace(/&#8216;|&lsquo;/g, "'")
+    .replace(/&#8220;|&#8221;|&ldquo;|&rdquo;/g, '"')
+    .replace(/&#8211;|&ndash;/g, '–')
+    .replace(/&#8212;|&mdash;/g, '—')
+    .replace(/&#8230;|&hellip;/g, '…')
+    .replace(/&#\d+;/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/The post .{0,200} appeared first on .*$/i, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 async function fetchRSS(url: string, source: string, defaultTag: string): Promise<any[]> {
   try {
-    const res = await axios.get(url, { timeout: 6_000, headers: { 'User-Agent': 'ProtocolHub/1.0', Accept: 'application/rss+xml,application/xml,text/xml,*/*' } });
+    const res = await axios.get(url, {
+      timeout: 6_000,
+      headers: { 'User-Agent': 'ProtocolHub/1.0', Accept: 'application/rss+xml,application/xml,text/xml,*/*' },
+    });
     const xml = typeof res.data === 'string' ? res.data : '';
     const items: any[] = [];
     const itemRx = /<item>([\s\S]*?)<\/item>/gi;
     let m;
     while ((m = itemRx.exec(xml)) !== null) {
       const block = m[1];
+
+      // Returns the RAW tag content (CDATA unwrapped) — cleaned later by cleanHtml
       const get = (tag: string) => {
-        const cd = new RegExp(`<${tag}>[\\s]*<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>[\\s]*<\\/${tag}>`, 'i').exec(block);
+        const cd = new RegExp(`<${tag}[^>]*>\\s*<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>\\s*<\\/${tag}>`, 'i').exec(block);
         if (cd) return cd[1].trim();
-        const pl = new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, 'i').exec(block);
-        return pl ? pl[1].replace(/<[^>]+>/g, '').trim() : '';
+        const pl = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i').exec(block);
+        return pl ? pl[1].trim() : '';
       };
-      const title   = get('title');
-      const pubDate = get('pubDate') || get('dc:date');
-      const snippet = (get('description') || get('summary')).slice(0, 260);
+
+      const title   = cleanHtml(get('title'));
       if (!title) continue;
-      const body = (title + snippet).toLowerCase();
+      const pubDate = get('pubDate') || get('dc:date');
+
+      const summary  = cleanHtml(get('description') || get('summary'));
+      const fullText = cleanHtml(get('content:encoded'));
+      // Use the full article body if the feed provides it, otherwise the summary
+      const full     = (fullText.length > summary.length ? fullText : summary).slice(0, 8000);
+      const snippet  = summary.slice(0, 300);
+
+      const body = (title + ' ' + summary).toLowerCase();
       let tag = defaultTag;
       if (body.includes('solana') || body.includes(' sol ')) tag = 'SOLANA';
       else if (body.includes('defi') || body.includes('yield') || body.includes('tvl')) tag = 'DEFI';
       else if (body.includes('bitcoin') || body.includes('ethereum') || body.includes(' btc ')) tag = 'MARKET';
       else if (body.includes('web3') || body.includes('nft') || body.includes('dao')) tag = 'WEB3';
-      items.push({ title, source, snippet: snippet || title, tag, time: rssTimeAgo(pubDate), publishedAt: pubDate ? new Date(pubDate).getTime() : 0 });
+
+      items.push({
+        title,
+        source,
+        snippet: snippet || title,
+        full:    full || snippet || title,
+        tag,
+        time:        rssTimeAgo(pubDate),
+        publishedAt: pubDate ? new Date(pubDate).getTime() : 0,
+      });
     }
     return items;
   } catch (e: any) { console.warn(`[RSS] ${source}:`, e.message); return []; }
