@@ -5,7 +5,7 @@
 // LunarCrush removed — adapters now cover CoinGecko, DexScreener,
 // Alternative.me Fear & Greed, Solana Chain, Validators, Whale, Audit.
 
-export type ScoreLabel = 'STRONG BUY' | 'BUY' | 'NEUTRAL' | 'CAUTION' | 'SELL' | 'HIGH RISK';
+export type ScoreLabel = 'STRONG BUY' | 'BUY PRESSURE' | 'NEUTRAL' | 'CAUTION' | 'SELL PRESSURE' | 'HIGH RISK';
 export type ScoreColor = '#00ff88' | '#00ccff' | '#aaaaaa' | '#ffaa00' | '#ff6600' | '#ff3355';
 export type SignalCategory = 'RISK' | 'PRICE' | 'VOLUME' | 'LIQUIDITY' | 'SOCIAL' | 'CHAIN' | 'ONCHAIN';
 
@@ -17,7 +17,7 @@ export interface AiScore {
   confidence:          number;       // 0–100 — how many rule buckets fired vs possible
   signals:             Signal[];     // up to 6 bullet reasons, grouped by category
   disclaimer:          string;
-  direction:           'BUY pressure' | 'SELL pressure' | 'NEUTRAL';
+  direction:           'BUY Pressure' | 'SELL Pressure' | 'NEUTRAL';
   directionConfidence: number;       // 60–100 — how sure the AI is of the direction
 }
 
