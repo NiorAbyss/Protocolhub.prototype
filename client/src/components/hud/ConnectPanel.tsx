@@ -546,46 +546,42 @@ function MintPanel({
       const priceRes = await fetch('/api/nft/price');
       const priceData = await priceRes.json();
 
-      // Step 3 — Build USDC transfer transaction on frontend
-      const SolTx = Transaction;
-      
+      const key = `pendingMint:${wallet}`;
+let sig = localStorage.getItem(key);
 
-      const USDC_MINT = new PublicKey('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
-      const fromPubkey = new PublicKey(wallet);
-      const toPubkey = new PublicKey(config.treasuryAddress);
-      const amountLamports = Math.round(priceData.usdPrice * 1_000_000); // USDC has 6 decimals
+if (!sig) { // only pay if no payment is waiting
+  const mint = new PublicKey('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
+  const from = new PublicKey(wallet);
+  const to = new PublicKey(config.treasuryAddress);
+  const tx = new Transaction().add(createTransferInstruction(
+    await getAssociatedTokenAddress(mint, from),
+    await getAssociatedTokenAddress(mint, to),
+    from, Math.round(priceData.usdPrice * 1_000_000)));
+  tx.feePayer = from;
+  setStep('signing');
+  const latest = await connection.getLatestBlockhash('finalized');
+  tx.recentBlockhash = latest.blockhash;
+  sig = await sendTransaction(tx, connection, { maxRetries: 3 });
+  localStorage.setItem(key, sig);
+  setStep('confirming');
+  const result = await connection.confirmTransaction(
+    { signature: sig, ...latest }, 'confirmed');
+  if (result.value.err) {
+    localStorage.removeItem(key);
+    throw new Error('Payment failed on-chain');
+  }
+}
 
-      const fromATA = await getAssociatedTokenAddress(USDC_MINT, fromPubkey);
-      const toATA = await getAssociatedTokenAddress(USDC_MINT, toPubkey);
-
-      const tx = new SolTx();
-      tx.add(createTransferInstruction(fromATA, toATA, fromPubkey, amountLamports, [], TOKEN_PROGRAM_ID));
-        tx.feePayer = fromPubkey;
-
-        // Step 4 — Fetch fresh blockhash right before signing
-        setStep('signing');
-        const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('finalized');
-        tx.recentBlockhash = blockhash;
-        const sig = await sendTransaction(tx, connection, { maxRetries: 3 });
-
-        // Step 5 — Wait for confirmation
-        setStep('confirming');
-        await connection.confirmTransaction({
-          signature: sig,
-          blockhash,
-          lastValidBlockHeight,
-        }, 'confirmed');
-
-      // Step 6 — Notify backend
-      await fetch('/api/nft/confirm-mint', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ wallet, txSig: sig, tier: selectedTier }),
-      });
-
-      setTxSig(sig);
-      setStep('done');
-      onSuccess();
+const res = await fetch('/api/nft/confirm-mint', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ wallet, txSig: sig, tier: selectedTier }),
+});
+if (!res.ok) throw new Error(`Paid, but mint failed. Keep this ID: ${sig}`);
+localStorage.removeItem(key);
+setTxSig(sig);
+setStep('done');
+onSuccess();
 
     } catch (err: any) {
       // User clicked Reject in wallet
