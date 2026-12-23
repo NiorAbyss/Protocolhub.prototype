@@ -196,7 +196,13 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_nft_history_mint ON nft_history(mint);
 `);
-
+db.exec(`
+  CREATE TABLE IF NOT EXISTS used_payments (
+    tx_sig     TEXT PRIMARY KEY,
+    wallet     TEXT NOT NULL,
+    created_at INTEGER DEFAULT (strftime('%s','now'))
+  );
+`);
 // ── Safe migrations ───────────────────────────────────
 // Safe migrations — add new columns if they don't exist yet
 try { db.exec(`ALTER TABLE nft_access ADD COLUMN revoke_serial TEXT`);       } catch {}
