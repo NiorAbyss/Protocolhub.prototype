@@ -2029,6 +2029,8 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
     const now = Math.floor(Date.now() / 1000);
     const graceDays = Number(process.env.RENEWAL_GRACE_DAYS || 7);
+    if (wallet === process.env.FOUNDER_WALLET)
+  return res.json({ hasAccess: true, status: "active", source: "founder", tier: "bronze" });
 
     // 1. Check whitelist first
     const wl = (db.prepare("SELECT * FROM whitelist WHERE wallet=? AND revoked=0").get(wallet) as any);
