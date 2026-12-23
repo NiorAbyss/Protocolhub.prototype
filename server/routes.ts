@@ -2040,24 +2040,40 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   });
 
-  app.post("/api/nft/confirm-mint", async (req: any, res: any) => {
-    const { wallet, txSignature, mintAddress, tier = "bronze" } = req.body;
-    if (!wallet || !txSignature) return res.status(400).json({ error: "Wallet and txSignature required" });
-    try {
-      const heliusRes = await axios.post(`https://api.helius.xyz/v0/transactions?api-key=${process.env.HELIUS_API_B || process.env.HELIUS_API}`, { transactions: [txSignature] });
-      const tx = heliusRes.data?.[0];
-      if (!tx || tx.transactionError) return res.status(400).json({ error: "Transaction not found or failed" });
-      const mintStats  = getMintCount.get() as any;
-      const mintNumber = (mintStats?.total_minted || 0) + 1;
-      const expiresAt  = Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60;
-      grantAccess.run(wallet, tier, mintAddress || txSignature, expiresAt, mintNumber);
-      incrementMint.run();
-      return res.json({ success: true, mintNumber, expiresAt: new Date(expiresAt * 1000).toISOString(), daysLeft: 30, tier });
-    } catch (e: any) {
-      return res.status(500).json({ error: "Mint confirmation failed: " + e.message });
-    }
-  });
+  app.post("/api/nft/confirm-mint", mintLimiter, async (req: any, res: any) => {
+  const { wallet, txSignature, tier = "bronze" } = req.body;
+  if (!wallet || !txSignature) return res.status(400).json({ error: "wallet and txSignature required" });
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) return res.status(400).json({ error: "Invalid wallet" });
 
+  const minted   = (getMintCount.get() as any)?.total_minted || 0;
+  const usdPrice = minted < 2000
+    ? Number(process.env.EARLY_MINT_PRICE || 40)
+    : Number(process.env.FULL_MINT_PRICE  || 70);
+
+  const check = await verifyUsdcPayment(txSignature, wallet, usdPrice);
+  if (!check.ok) return res.status(400).json({ error: check.error });
+
+  try {
+    const result = db.transaction(() => {
+      db.prepare(`INSERT INTO used_payments (tx_sig, wallet) VALUES (?, ?)`).run(txSignature, wallet);
+      const mintNumber = ((getMintCount.get() as any)?.total_minted || 0) + 1;
+      const expiresAt  = Math.floor(Date.now() / 1000) + 30 * 86400;
+      grantAccess.run(wallet, tier, txSignature, expiresAt, mintNumber);
+      db.prepare(`UPDATE nft_access SET original_price=?, price_locked=1, mint_tx_sig=? WHERE wallet=?`)
+        .run(usdPrice, txSignature, wallet);
+      incrementMint.run();
+      addNftHistory.run(txSignature, wallet, "MINT", `Mint #${mintNumber} — ${tier.toUpperCase()}`, usdPrice, txSignature);
+      return { mintNumber, expiresAt };
+    })();
+    logAudit.run("NFT_MINT", "system", wallet, `Mint #${result.mintNumber} price=$${usdPrice}`);
+    return res.json({ success: true, mintNumber: result.mintNumber, tier,
+      expiresAt: new Date(result.expiresAt * 1000).toISOString(), daysLeft: 30 });
+  } catch (e: any) {
+    if (String(e.message).includes("UNIQUE"))
+      return res.status(409).json({ error: "This payment was already used." });
+    return res.status(500).json({ error: "Mint confirmation failed: " + e.message });
+  }
+});
 
   // ── NFT: Check wallet access status ───────────────────────────────────────
   app.get("/api/nft/check/:wallet", (req: any, res: any) => {
