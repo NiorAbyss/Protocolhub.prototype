@@ -1027,7 +1027,35 @@ async function fetchRSS(url: string, source: string, defaultTag: string): Promis
 /* ===================================================== */
 /* ROUTES                                                */
 /* ===================================================== */
+const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
+async function verifyUsdcPayment(txSignature: string, payer: string, minUsd: number) {
+  const key = process.env.HELIUS_API_B || process.env.HELIUS_API;
+  let tx: any = null;
+  for (let i = 0; i < 4 && !tx; i++) {          // Helius can lag a few seconds
+    if (i) await new Promise(r => setTimeout(r, 2500));
+    try {
+      const r = await axios.post(
+        `https://api.helius.xyz/v0/transactions?api-key=${key}`,
+        { transactions: [txSignature] });
+      tx = r.data?.[0] ?? null;
+    } catch {}
+  }
+  if (!tx)                  return { ok: false, error: "Transaction not found yet. Try again shortly." };
+  if (tx.transactionError)  return { ok: false, error: "Payment transaction failed on-chain." };
+
+  const age = Math.floor(Date.now() / 1000) - (tx.timestamp || 0);
+  if (age > 3600)           return { ok: false, error: "Payment is too old." };
+
+  const treasury = process.env.FOUNDER_WALLET;
+  const paid = (tx.tokenTransfers || []).find((t: any) =>
+    t.mint === USDC_MINT &&
+    t.fromUserAccount === payer &&
+    t.toUserAccount === treasury &&
+    Number(t.tokenAmount) >= minUsd - 0.000001);
+  if (!paid) return { ok: false, error: "No matching USDC payment to the treasury." };
+  return { ok: true, amount: Number(paid.tokenAmount) };
+}
 export async function registerRoutes(httpServer: Server, app: Express): Promise<Server> {
 
   initLiveWebSocket();
