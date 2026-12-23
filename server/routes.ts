@@ -1955,60 +1955,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // Already called inline in /revoke, /restore, /appeals — add if missing
 
   // ── NFT ────────────────────────────────────────────
-  app.get("/api/nft/check/:wallet", (req: any, res: any) => {
-    const { wallet } = req.params;
-    const now  = Math.floor(Date.now() / 1000);
-    const gate = getGateSettings.get() as any;
-
-    // Founder wallet always has access
-    if (wallet === process.env.FOUNDER_WALLET) {
-      return res.json({ hasAccess: true, status: "active", tier: "owner", isFounder: true, wallet });
-    }
-
-    // Gate off — everyone gets in
-    if (!gate?.gate_live) {
-      return res.json({ hasAccess: true, status: "active", tier: "bronze", gateOff: true, wallet });
-    }
-
-    // Check whitelist
-    const wl = getWhitelistEntry.get(wallet) as any;
-    if (wl && !wl.revoked) {
-      const wlExpired = wl.expires_at && !wl.permanent && wl.expires_at < now;
-      if (!wlExpired) {
-        return res.json({ hasAccess: true, status: "active", tier: wl.tier, isWhitelisted: true,
-          expiresAt: wl.expires_at ? new Date(wl.expires_at * 1000).toISOString() : null,
-          permanent: !!wl.permanent, wallet });
-      }
-    }
-
-    // Check NFT access record
-    const record = getAccess.get(wallet) as any;
-    if (!record) return res.json({ hasAccess: false, status: "none", wallet });
-    if (record.revoked) return res.json({ hasAccess: false, status: "revoked",
-      reason: record.revoke_reason, serial: record.revoke_serial,
-      revokedAt: new Date(record.revoked_at * 1000).toISOString(),
-      appealEmail: process.env.APPEAL_EMAIL, wallet });
-
-    // Grace period logic
-    if (record.expires_at < now) {
-      const graceDays = parseInt(process.env.RENEWAL_GRACE_DAYS || "7");
-      const graceEnd  = record.expires_at + (graceDays * 86400);
-      const inGrace   = now < graceEnd;
-      return res.json({ hasAccess: false, status: "expired",
-        expiredAt: new Date(record.expires_at * 1000).toISOString(),
-        graceEnd:  new Date(graceEnd * 1000).toISOString(),
-        inGrace, tier: record.tier, originalPrice: record.original_price,
-        priceLocked: inGrace ? !!record.price_locked : false, wallet });
-    }
-
-    return res.json({ hasAccess: true, status: "active", tier: record.tier,
-      mintAddress: record.mint_address, mintNumber: record.mint_number,
-      expiresAt:   new Date(record.expires_at * 1000).toISOString(),
-      daysLeft:    Math.ceil((record.expires_at - now) / 86400),
-      originalPrice: record.original_price,
-      renewalCount:  record.renewal_count || 0, wallet });
-  });
-
+  
   // ── NFT History ─────────────────────────────────────
   app.get("/api/nft/history/:mint", (req: any, res: any) => {
     const entries = (getNftHistory.all(req.params.mint) as any[]).map(e => ({
@@ -2209,72 +2156,46 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // ── NFT: Renew ─────────────────────────────────────────────────────────────
-  app.post("/api/nft/renew", async (req: any, res: any) => {
-    const { wallet, txSignature } = req.body;
-    if (!wallet || !txSignature) return res.status(400).json({ error: "wallet and txSignature required" });
+  app.post("/api/nft/renew", mintLimiter, async (req: any, res: any) => {
+  const { wallet, txSignature } = req.body;
+  if (!wallet || !txSignature) return res.status(400).json({ error: "wallet and txSignature required" });
+  const record = getAccess.get(wallet) as any;
+  if (!record) return res.status(404).json({ error: "No NFT record found" });
+  if (record.revoked) return res.status(403).json({ error: "Access revoked" });
 
-    const record = getAccess.get(wallet) as any;
-    if (!record) return res.status(404).json({ error: "No NFT record found for this wallet" });
-    if (record.revoked) return res.status(403).json({ error: "Access has been revoked — cannot renew" });
+  const now = Math.floor(Date.now() / 1000);
+  const graceDays = Number(process.env.RENEWAL_GRACE_DAYS || 7);
+  const inGrace = record.expires_at && now < record.expires_at + graceDays * 86400;
+  const minted = (getMintCount.get() as any)?.total_minted || 0;
+  const price = inGrace && record.original_price ? record.original_price
+    : minted < 2000 ? Number(process.env.EARLY_MINT_PRICE || 40) : Number(process.env.FULL_MINT_PRICE || 70);
 
-    try {
-      // Verify tx
-      const heliusRes = await axios.post(
-        `https://api.helius.xyz/v0/transactions?api-key=${process.env.HELIUS_API_B || process.env.HELIUS_API}`,
-        { transactions: [txSignature] }
-      );
-      const tx = heliusRes.data?.[0];
-      if (!tx || tx.transactionError) return res.status(400).json({ error: "Transaction not found or failed" });
+  const check = await verifyUsdcPayment(txSignature, wallet, price);
+  if (!check.ok) return res.status(400).json({ error: check.error });
 
-      const now       = Math.floor(Date.now() / 1000);
-      const graceDays = Number(process.env.RENEWAL_GRACE_DAYS || 7);
-      const graceEnd  = record.expires_at ? record.expires_at + graceDays * 86400 : now;
-      const inGrace   = record.expires_at && now < graceEnd;
-      const renewalPrice = inGrace && record.original_price
-        ? record.original_price
-        : (getMintCount.get() as any)?.total_minted < 2000
-          ? Number(process.env.EARLY_MINT_PRICE || 40)
-          : Number(process.env.FULL_MINT_PRICE  || 70);
-
-      // New expiry = 30 days from now
-      const expiresAt = now + 30 * 86400;
-      const renewCount = (record.renewal_count || 0) + 1;
-
-      db.prepare(`
-        UPDATE nft_access
-        SET expires_at=?, last_renewed_at=?, renewal_count=?, mint_tx_sig=?,
-            grace_expires_at=NULL
-        WHERE wallet=?
-      `).run(expiresAt, now, renewCount, txSignature, wallet);
-
-      db.prepare(`INSERT INTO nft_history (mint, wallet, event, detail, price_usd, tx_sig) VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(record.mint_address || wallet, wallet, "RENEW",
-          `Renewal #${renewCount}${inGrace ? " (grace period)" : ""} — price=$${renewalPrice}`,
-          renewalPrice, txSignature);
-      logAudit.run("NFT_RENEW", "system", wallet, `Renewal #${renewCount} price=$${renewalPrice}`);
-
-      // ── Award points ──────────────────────────────────────────────────
-      const POINTS_PER_RENEWAL = 100;
-      const curPoints  = (record.points_balance || 0) + POINTS_PER_RENEWAL;
-      const totPoints  = (record.points_earned_total || 0) + POINTS_PER_RENEWAL;
-      db.prepare(`UPDATE nft_access SET points_balance=?, points_earned_total=? WHERE wallet=?`)
-        .run(curPoints, totPoints, wallet);
+  try {
+    const out = db.transaction(() => {
+      db.prepare(`INSERT INTO used_payments (tx_sig, wallet) VALUES (?, ?)`).run(txSignature, wallet);
+      const expiresAt = Math.max(record.expires_at || 0, now) + 30 * 86400;
+      const count = (record.renewal_count || 0) + 1;
+      const pts = (record.points_balance || 0) + 100;
+      db.prepare(`UPDATE nft_access SET expires_at=?, last_renewed_at=?, renewal_count=?, mint_tx_sig=?,
+        points_balance=?, points_earned_total=? WHERE wallet=?`)
+        .run(expiresAt, now, count, txSignature, pts, (record.points_earned_total || 0) + 100, wallet);
+      addNftHistory.run(record.mint_address || wallet, wallet, "RENEW", `Renewal #${count} — price=$${price}`, price, txSignature);
       db.prepare(`INSERT INTO point_transactions (wallet, mint, type, amount, balance_after, reason) VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(wallet, record.mint_address || wallet, "EARN", POINTS_PER_RENEWAL, curPoints,
-          `Renewal #${renewCount} — earned ${POINTS_PER_RENEWAL} pts`);
-
-      return res.json({
-        success: true, renewalCount: renewCount, renewalPrice,
-        expiresAt: new Date(expiresAt * 1000).toISOString(),
-        daysLeft: 30,
-        pointsEarned: POINTS_PER_RENEWAL,
-        pointsBalance: curPoints,
-      });
-    } catch (e: any) {
-      return res.status(500).json({ error: "Renewal failed: " + e.message });
-    }
-  });
-
+        .run(wallet, record.mint_address || wallet, "EARN", 100, pts, `Renewal #${count}`);
+      return { expiresAt, count, pts };
+    })();
+    logAudit.run("NFT_RENEW", "system", wallet, `Renewal #${out.count} price=$${price}`);
+    return res.json({ success: true, renewalCount: out.count, renewalPrice: price,
+      expiresAt: new Date(out.expiresAt * 1000).toISOString(), daysLeft: 30,
+      pointsEarned: 100, pointsBalance: out.pts });
+  } catch (e: any) {
+    if (String(e.message).includes("UNIQUE")) return res.status(409).json({ error: "This payment was already used." });
+    return res.status(500).json({ error: "Renewal failed: " + e.message });
+  }
+});
   // ── NFT: Claim (secondary market transfer) ─────────────────────────────────
   app.post("/api/nft/claim", async (req: any, res: any) => {
     const { wallet, mintAddress } = req.body;
