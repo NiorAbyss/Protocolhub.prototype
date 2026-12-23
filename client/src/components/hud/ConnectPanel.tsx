@@ -575,11 +575,11 @@ if (!sig) { // only pay if no payment is waiting
 const res = await fetch('/api/nft/confirm-mint', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ wallet, txSig: sig, tier: selectedTier }),
+  body: JSON.stringify({ wallet, txSignature: sig, tier: selectedTier }),
 });
 if (!res.ok) throw new Error(`Paid, but mint failed. Keep this ID: ${sig}`);
 localStorage.removeItem(key);
-setTxSig(sig);
+setTxSignature(sig);
 setStep('done');
 onSuccess();
 
