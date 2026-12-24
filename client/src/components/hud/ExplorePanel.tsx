@@ -499,7 +499,7 @@ function NewsTab() {
     <div style={{ fontSize: 8, color: C.cyanDim, letterSpacing: 3, marginBottom: 6 }}>◈ HUB DAILY DIGEST</div>
     <div style={{ fontFamily: FH, fontSize: 20, letterSpacing: 2, color: C.text, marginBottom: 8 }}>{digest.headline}</div>
     <p style={{ fontSize: 10, color: C.silver, lineHeight: 1.8, margin: '0 0 12px' }}>{digest.intro}</p>
-    {digest.sections.map((s: any, i: number) => (
+        {digest.sections?.map((s: any, i: number) => (
       <div key={i} style={{ marginBottom: 12 }}>
         <div style={{ fontSize: 9, color: C.cyan, letterSpacing: 2, fontWeight: 700, marginBottom: 4 }}>{String(s.title).toUpperCase()}</div>
         <p style={{ fontSize: 10, color: C.text, lineHeight: 1.8, margin: 0 }}>{s.body}</p>
