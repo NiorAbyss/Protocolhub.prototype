@@ -398,7 +398,7 @@ const setTotpVerified   = db.prepare(`UPDATE admin_sessions SET totp_verified=1 
 const getSessionFull    = db.prepare(`SELECT * FROM admin_sessions WHERE token=? AND expires_at > strftime('%s','now')`);
 const getRevenueByMonth = db.prepare(`
   SELECT strftime('%Y-%m', granted_at, 'unixepoch') as month,
-         SUM(CASE WHEN mint_number <= 2000 THEN 40 ELSE 70 END) as rev
+         SUM(COALESCE(original_price, CASE WHEN mint_number <= 2000 THEN 40 ELSE 70 END)) as rev
   FROM nft_access
   WHERE granted_at IS NOT NULL
   GROUP BY month
