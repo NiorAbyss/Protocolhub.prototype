@@ -505,11 +505,23 @@ if (redis) console.log('[CACHE] Upstash Redis connected');
 else console.log('[CACHE] Using in-memory cache');
 
 function getCached(key: string, ttlMs = 60_000): any | null {
+  const CACHE_STATS: Record<string, { hit: number; miss: number }> = {};
+function bump(key: string, hit: boolean) {
+  const s = (CACHE_STATS[key.split(":")[0]] ||= { hit: 0, miss: 0 });
+  hit ? s.hit++ : s.miss++;
+}
+function getCached(key: string, ttlMs = 60_000): any | null {
+  const entry = PANEL_CACHE.get(key);
+  if (!entry || Date.now() - entry.ts > ttlMs) { if (entry) PANEL_CACHE.delete(key); bump(key, false); return null; }
+  bump(key, true);
+  return entry.data;
+}
+  function getCached(key: string, ttlMs = 60_000): any | null {
   const entry = PANEL_CACHE.get(key);
   if (!entry) return null;
   if (Date.now() - entry.ts > ttlMs) { PANEL_CACHE.delete(key); return null; }
   return entry.data;
-}
+  }
 
 function setCache(key: string, data: any): void {
   PANEL_CACHE.set(key, { data, ts: Date.now() });
