@@ -2748,9 +2748,7 @@ const threats = [
     } else {
       try {
         // Helius v0 only accepts a single type — omit to get all types
-        const hRes = await heliusGet(`/v0/addresses/${wallet}/transactions`, {
-          params: { limit: 50 },
-        });
+        const hRes = await heliusGet(`/v0/addresses/${wallet}/transactions`, { limit: 50 });
         allTxs = (hRes.data || []).map((tx: any) => {
           // Compute total SOL moved from native transfers
           const nativeTransfers = (tx.nativeTransfers || []).map((t: any) => ({
@@ -4110,59 +4108,15 @@ Analyse each token based on the platform data context. The spotlight token shoul
     if (hit) return res.json({ ...hit, cached: true, age: cacheAge(key) });
 
     try {
-      const hRes = await heliusGet(`/v0/addresses/${wallet}/transactions`, {
-        params: { "api-key": process.env.HELIUS_API || "", limit: 100 },
-      });
+      const hRes = await heliusGet(`/v0/addresses/${wallet}/transactions`, { limit: 100 });
       const txs: any[] = hRes.data || [];
-
-      // ── PnL computation ──────────────────────────────────────────────────
-      // Track token flows to compute approximate realised PnL
-      let realisedPnl = 0;
-      let wins = 0, losses = 0;
-      const tokenBuys  = new Map<string, number>();  // symbol → total USD spent
-      const tokenSells = new Map<string, number>();  // symbol → total USD received
-      const holdTimes: number[] = [];
-      const dexCounts  = new Map<string, number>();
-      let bestPnl = 0, bestToken = '';
-      let worstPnl = 0, worstToken = '';
+      const dexCounts = new Map<string, number>();
 
       txs.forEach((tx: any) => {
-        // Dex frequency
-        if (tx.source && tx.source !== '—') {
-          dexCounts.set(tx.source, (dexCounts.get(tx.source) || 0) + 1);
-        }
-        // Token transfer approximation
-        if (tx.type === 'SWAP') {
-          (tx.tokenTransfers || []).forEach((t: any) => {
-            const sym = t.symbol || 'UNKNOWN';
-            const amt = (t.tokenAmount || 0) * 0.001; // approximate USD — no price at time
-            tokenBuys.set(sym,  (tokenBuys.get(sym)  || 0) + amt);
-            tokenSells.set(sym, (tokenSells.get(sym) || 0) + amt * 1.1); // rough estimate
-          });
-        }
-        // Hold time approximation from consecutive swaps of same token
-        if (holdTimes.length < 50 && tx.timestamp) holdTimes.push(tx.timestamp);
+        if (tx.source && tx.source !== '—') dexCounts.set(tx.source, (dexCounts.get(tx.source) || 0) + 1);
       });
-
-      // Compute avg hold time from timestamp deltas
-      let avgHoldMs = 0;
-      if (holdTimes.length > 1) {
-        const deltas = holdTimes.slice(0, -1).map((t, i) => Math.abs((holdTimes[i] - holdTimes[i+1]) * 1000));
-        avgHoldMs = deltas.reduce((s, d) => s + d, 0) / deltas.length;
-      }
-
-      // Compute per-token PnL and find best/worst
-      tokenSells.forEach((sold, sym) => {
-        const spent = tokenBuys.get(sym) || 0;
-        const pnl   = sold - spent;
-        realisedPnl += pnl;
-        if (pnl > 0) wins++; else if (pnl < 0) losses++;
-        if (pnl > bestPnl)  { bestPnl = pnl;   bestToken  = sym; }
-        if (pnl < worstPnl) { worstPnl = pnl;  worstToken = sym; }
-      });
-
-      const totalTrades = wins + losses;
-      const winRate     = totalTrades > 0 ? (wins / totalTrades) * 100 : 0;
+      const { realisedPnl, winRate, totalTrades, avgHoldMs, bestTrade, worstTrade } =
+        computeTradeStats(txs, wallet as string, await getSolUsd());
 
       // Sort DEXes by usage
       const topDexes = [...dexCounts.entries()]
@@ -4194,8 +4148,8 @@ Analyse each token based on the platform data context. The spotlight token shoul
         winRate,
         totalTrades,
         avgHoldMs,
-        bestTrade:  bestToken  ? { token: bestToken,  pnl: bestPnl  } : null,
-        worstTrade: worstToken ? { token: worstToken, pnl: worstPnl } : null,
+        bestTrade,
+        worstTrade,
         topDexes,
         activityBurst: parseFloat(txPerDay.toFixed(1)),
         firstSeen: txs.length > 0 ? txs[txs.length - 1].timestamp : 0,
@@ -4655,9 +4609,9 @@ Analyse each token based on the platform data context. The spotlight token shoul
 
       /* ── Transaction signature → Helius enhanced parse ── */
       } else if (qType === "tx-signature") {
-        const txRes = await axios.get(
-          `https://api.helius.xyz/v0/transactions/?api-key=${process.env.HELIUS_API || ""}`,
-          { params: { transactions: query } }
+        const txRes = await axios.post(
+          `https://api.helius.xyz/v0/transactions?api-key=${process.env.HELIUS_API || ""}`,
+          { transactions: [query] }
         ).catch(() => null);
 
         const tx = (txRes?.data ?? [])[0];
@@ -5374,14 +5328,80 @@ async function runMetaplexSync(requestId: number): Promise<void> {
     `Request #${requestId} — ${synced} synced, ${failed} failed`);
 }
 
+/* ── Realised PnL from real swaps (average cost, SOL-quoted trades only) ── */
+const WSOL_MINT = "So11111111111111111111111111111111111111112";
+
+function computeTradeStats(txs: any[], wallet: string, solUsd: number) {
+  const positions = new Map<string, { qty: number; cost: number; openedAt: number }>();
+  const closed = new Map<string, number>(); // mint → realised PnL in SOL
+  const holds: number[] = [];
+
+  [...txs].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0)).forEach((tx: any) => {
+    if (tx.type !== "SWAP" || tx.transactionError) return;
+    const deltas = new Map<string, number>();
+    let wsol = 0;
+    (tx.tokenTransfers || []).forEach((t: any) => {
+      const sign = (t.toUserAccount === wallet ? 1 : 0) - (t.fromUserAccount === wallet ? 1 : 0);
+      if (!sign) return;
+      const amt = sign * (t.tokenAmount || 0);
+      if (t.mint === WSOL_MINT) wsol += amt;
+      else deltas.set(t.mint, (deltas.get(t.mint) || 0) + amt);
+    });
+    const moved = [...deltas.entries()].filter(([, q]) => q !== 0);
+    if (moved.length !== 1) return; // skip token-to-token swaps
+
+    const [mint, qty] = moved[0];
+    const native = ((tx.accountData || []).find((a: any) => a.account === wallet)?.nativeBalanceChange || 0) / 1e9;
+    const sol = Math.abs(native) > 0.003 ? native : wsol;
+    if (!sol || Math.sign(sol) === Math.sign(qty)) return;
+
+    const pos = positions.get(mint) || { qty: 0, cost: 0, openedAt: 0 };
+    if (qty > 0) {
+      if (pos.qty <= 0) pos.openedAt = tx.timestamp || 0;
+      pos.qty += qty;
+      pos.cost += Math.abs(sol);
+    } else if (pos.qty > 0) {
+      const sold = Math.min(-qty, pos.qty);
+      const costPart = pos.cost * (sold / pos.qty);
+      const pnl = sol * (sold / -qty) - costPart;
+      closed.set(mint, (closed.get(mint) || 0) + pnl);
+      holds.push(((tx.timestamp || 0) - pos.openedAt) * 1000);
+      pos.qty -= sold;
+      pos.cost -= costPart;
+    }
+    positions.set(mint, pos);
+  });
+
+  const results = [...closed.entries()]
+    .map(([mint, pnl]) => ({ token: `${mint.slice(0, 4)}...${mint.slice(-4)}`, pnl: pnl * solUsd }))
+    .sort((a, b) => b.pnl - a.pnl);
+  const totalTrades = results.length;
+
+  return {
+    realisedPnl: results.reduce((s, r) => s + r.pnl, 0),
+    winRate: totalTrades ? (results.filter(r => r.pnl > 0).length / totalTrades) * 100 : 0,
+    totalTrades,
+    avgHoldMs: holds.length ? holds.reduce((s, h) => s + h, 0) / holds.length : 0,
+    bestTrade: results.find(r => r.pnl > 0) ?? null,
+    worstTrade: [...results].reverse().find(r => r.pnl < 0) ?? null,
+  };
+}
+
+async function getSolUsd(): Promise<number> {
+  const cached = getCached("admin:sol-price", 300_000) as any;
+  if (cached?.price) return cached.price;
+  const r = await axios.get("https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd", { timeout: 8000 });
+  const price = r.data?.solana?.usd;
+  if (!price) throw new Error("SOL price unavailable");
+  setCache("admin:sol-price", { price });
+  return price;
+}
+
 /* ── resolveWallet: Helius profile for any Solana address ── */
 async function resolveWallet(address: string): Promise<any | null> {
   try {
     // Tx history
-    const hRes = await axios.get(
-      `https://api.helius.xyz/v0/addresses/${address}/transactions`,
-      { params: { limit: 50 } }
-    );
+    const hRes = await heliusGet(`/v0/addresses/${address}/transactions`, { limit: 50 });
     const txs: any[] = hRes.data || [];
 
     // SOL balance
@@ -5395,42 +5415,13 @@ async function resolveWallet(address: string): Promise<any | null> {
     } catch {}
 
     // Build profile (same logic as wallet-intel route)
-    const dexCounts  = new Map<string, number>();
-    const tokenBuys  = new Map<string, number>();
-    const tokenSells = new Map<string, number>();
-    let bestPnl = 0, bestToken = "", worstPnl = 0, worstToken = "";
-    const holdTimes: number[] = [];
-
+    const dexCounts = new Map<string, number>();
     txs.forEach((tx: any) => {
       if (tx.source) dexCounts.set(tx.source, (dexCounts.get(tx.source) || 0) + 1);
-      if (tx.type === "SWAP") {
-        (tx.tokenTransfers || []).forEach((t: any) => {
-          const sym = t.symbol || "UNKNOWN";
-          const amt = (t.tokenAmount || 0) * 0.001;
-          tokenBuys.set(sym,  (tokenBuys.get(sym)  || 0) + amt);
-          tokenSells.set(sym, (tokenSells.get(sym) || 0) + amt * 1.1);
-        });
-      }
-      if (holdTimes.length < 50 && tx.timestamp) holdTimes.push(tx.timestamp);
     });
+    const { realisedPnl, winRate, totalTrades, avgHoldMs, bestTrade, worstTrade } =
+      computeTradeStats(txs, address, await getSolUsd());
 
-    let realisedPnl = 0, wins = 0, losses = 0;
-    tokenSells.forEach((sold, sym) => {
-      const pnl = sold - (tokenBuys.get(sym) || 0);
-      realisedPnl += pnl;
-      if (pnl > 0) wins++; else if (pnl < 0) losses++;
-      if (pnl > bestPnl)  { bestPnl = pnl;   bestToken  = sym; }
-      if (pnl < worstPnl) { worstPnl = pnl;  worstToken = sym; }
-    });
-
-    let avgHoldMs = 0;
-    if (holdTimes.length > 1) {
-      const deltas = holdTimes.slice(0, -1).map((t, i) => Math.abs((holdTimes[i] - holdTimes[i + 1]) * 1000));
-      avgHoldMs = deltas.reduce((s, d) => s + d, 0) / deltas.length;
-    }
-
-    const totalTrades  = wins + losses;
-    const winRate      = totalTrades > 0 ? (wins / totalTrades) * 100 : 0;
     const topDexes     = [...dexCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([d]) => d);
     const timeSpan     = txs.length > 1 ? Math.abs(txs[0].timestamp - txs[txs.length - 1].timestamp) : 86400;
     const txPerDay     = txs.length / Math.max(1, timeSpan / 86400);
@@ -5453,8 +5444,8 @@ async function resolveWallet(address: string): Promise<any | null> {
       winRate,
       totalTrades,
       avgHoldMs,
-      bestTrade:  bestToken  ? { token: bestToken,  pnl: bestPnl  } : null,
-      worstTrade: worstToken ? { token: worstToken, pnl: worstPnl } : null,
+      bestTrade,
+      worstTrade,
       topDexes,
       solBalance,
       recentTxs: txs.slice(0, 6).map((tx: any) => ({
