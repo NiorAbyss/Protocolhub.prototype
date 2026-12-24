@@ -2176,7 +2176,63 @@ function SyncTab({ role, onToast }) {
     </div>
   );
 }
-
+function StaffTab({ onToast }) {
+  const [staff, setStaff] = useState([]);
+  const [username, setUsername] = useState("");
+  const [role, setRole] = useState("moderator");
+  const [loading, setLoading] = useState(true);
+  const load = useCallback(async () => {
+    try { setStaff((await api("/admin/staff")).staff || []); }
+    catch (e) { onToast(e.message, "error"); }
+    setLoading(false);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const act = async (fn, okMsg) => {
+    try { await fn(); onToast(okMsg, "success"); load(); } catch (e) { onToast(e.message, "error"); }
+  };
+  if (loading) return <Loader />;
+  return (
+    <div style={{ display:"flex", flexDirection:"column", gap:12, maxWidth:640 }}>
+      <div className="adm-card">
+        <SectionHead>☰ REGISTER STAFF</SectionHead>
+        <div style={{ display:"flex", gap:8, flexWrap:"wrap" }}>
+          <input className="adm-input" style={{ flex:1, minWidth:140 }} placeholder="username"
+            autoCapitalize="none" value={username} onChange={e => setUsername(e.target.value)} />
+          <select className="adm-input" style={{ width:"auto" }} value={role} onChange={e => setRole(e.target.value)}>
+            <option value="moderator">Moderator</option>
+            <option value="admin">Admin</option>
+          </select>
+          <button className="adm-btn" style={{ background:C.cyanFaint, border:`1px solid ${C.borderHi}`, color:C.cyan }}
+            onClick={() => act(() => api("/admin/staff", { method:"POST", body: JSON.stringify({ username, role }) }).then(() => setUsername("")), "Staff registered")}>
+            + REGISTER</button>
+        </div>
+        <div style={{ fontSize:8, color:C.textFaint, marginTop:8, lineHeight:1.6 }}>
+          They log in with this username plus the existing {role} password.
+        </div>
+      </div>
+      <div className="adm-card">
+        <SectionHead>REGISTERED STAFF ({staff.length})</SectionHead>
+        {staff.length === 0 && <div style={{ color:C.textFaint, fontSize:10, textAlign:"center", padding:16 }}>No staff yet. Nobody but the owner can log in.</div>}
+        {staff.map(s => (
+          <div key={s.username} style={{ display:"flex", alignItems:"center", gap:8, padding:"8px 0", borderBottom:`1px solid ${C.border}`, flexWrap:"wrap" }}>
+            <span style={{ color:C.text, fontSize:11, fontWeight:700 }}>{s.username}</span>
+            <Pill label={s.role.toUpperCase()} color={s.role === "admin" ? C.cyan : C.purple} />
+            <Pill label={s.active ? "ACTIVE" : "DISABLED"} color={s.active ? C.green : C.red} />
+            <span style={{ fontSize:8, color:C.textFaint }}>{s.last_login ? `last login ${timeAgo(s.last_login)}` : "never logged in"}</span>
+            <span style={{ marginLeft:"auto", display:"flex", gap:6 }}>
+              <button className="adm-btn" style={{ border:`1px solid ${C.border}`, color:C.textDim, background:"transparent" }}
+                onClick={() => act(() => api(`/admin/staff/${s.username}/active`, { method:"POST", body: JSON.stringify({ active: !s.active }) }), s.active ? "Disabled" : "Enabled")}>
+                {s.active ? "DISABLE" : "ENABLE"}</button>
+              <button className="adm-btn" style={{ border:"1px solid rgba(255,51,85,0.3)", color:C.red, background:"transparent" }}
+                onClick={() => window.confirm(`Remove ${s.username}?`) && act(() => api(`/admin/staff/${s.username}`, { method:"DELETE" }), "Removed")}>
+                REMOVE</button>
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 const TABS = [
   { id:"overview",   icon:"◈", label:"OVERVIEW",   roles:["owner","admin","moderator"] },
   { id:"holders",    icon:"⬡", label:"HOLDERS",    roles:["owner","admin","moderator"] },
