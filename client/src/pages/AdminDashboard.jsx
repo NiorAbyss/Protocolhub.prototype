@@ -1206,20 +1206,7 @@ function LoginPage({ onLogin }) {
   const [error,     setError]     = useState(null);
   const [username, setUsername] = useState("");
   async function login() {
-    if (!password) return;
-    setLoading(true); setError(null);
-    try {
-      const res = await api("/auth/login", { method:"POST", body: JSON.stringify({ password }) });
-      if (res.success) {
-        if (res.requiresTotp) {
-          setTempToken(res.tempToken); setRole(res.role); setStep("totp");
-        } else {
-          onLogin(res.role || "admin");
-        }
-      } else setError(res.error || "Invalid password");
-    } catch { setError("Connection error"); }
-    setLoading(false);
-  }
+    JSON.stringify({ username, password })
 
   async function verifyTotp() {
     if (!totpCode || totpCode.length !== 6) { setError("Enter your 6-digit code"); return; }
