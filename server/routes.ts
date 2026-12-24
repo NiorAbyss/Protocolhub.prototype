@@ -5233,8 +5233,7 @@ Analyse each token based on the platform data context. The spotlight token shoul
   });
 
   app.get("/api/sync/requests", requireAdmin, (req: any, res: any) => {
-    const session = (req as any).adminSession;
-    const isOwner = session?.role === "owner";
+    const req.adminRole === "owner"
     const rows = isOwner
       ? db.prepare(`SELECT * FROM sync_requests ORDER BY created_at DESC LIMIT 50`).all()
       : db.prepare(`SELECT * FROM sync_requests WHERE requested_by != 'owner' ORDER BY created_at DESC LIMIT 20`).all();
