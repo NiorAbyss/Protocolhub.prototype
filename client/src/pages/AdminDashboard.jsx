@@ -2426,7 +2426,7 @@ function AdminDashboardInner() {
           {tab === "threats"   && <ThreatPanel   onToast={showToast} />}
           {tab === "api"       && <ApiHealthPanel />}
           {tab === "audit"     && <AuditLogPanel />}
-          {tab === "sync"      && <SyncTab role={role} onToast={t => showToast(t.msg, t.type === "info" ? "success" : t.type)} />.
+          {tab === "sync"      && <SyncTab role={role} onToast={t => showToast(t.msg, t.type === "info" ? "success" : t.type)} />
           {tab === "features"   && <FeaturesTab role={role} onToast={showToast} />}
         </div>
       </div>
