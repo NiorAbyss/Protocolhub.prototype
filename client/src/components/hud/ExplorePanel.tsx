@@ -73,7 +73,7 @@ type NewsTag    = 'ALL' | 'SOLANA' | 'DEFI' | 'MARKET' | 'WEB3';
 interface Coin  { id: string; symbol: string; name: string; image: string; price: number; priceChange24h: number; marketCap: number; volume24h: number; high24h: number; low24h: number; rank: number; }
 interface Pair  { pairAddress: string; baseSymbol: string; baseName: string; baseAddress: string; quoteSymbol: string; priceUsd: number; priceChange24h: number; liquidityUsd: number; volume24h: number; buys24h: number; sells24h: number; chainId: string; dexId: string; fdv: number; createdAt: number; }
 interface Pool  { pool: string; project: string; symbol: string; chain: string; apy: number; apyBase: number; apyReward: number | null; tvlUsd: number; ilRisk: string; il7d: number | null; exposure: string; }
-interface NewsItem { id: number; title: string; source: string; snippet: string; tag: string; time: string; votes?:full?: string; link?: string; { positive: number; negative: number; }; }
+interface NewsItem { id: number; title: string; source: string; snippet: string; tag: string; time: string; full?: string; link?: string; votes?: { positive: number; negative: number }; }
 
 /* ─── UTILS ──────────────────────────────────────────────────────────────── */
 function fmtBig(n: number): string {
