@@ -32,15 +32,15 @@ import cookieParser from "cookie-parser";
 import Database from "better-sqlite3";
 import path from "path";
 import WebSocket from "ws";
-import { fileURLToPath } from "url";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const APP_DIR = path.join(process.cwd(), "server");
 
 /* ===================================================== */
 /* DATABASE SETUP                                        */
 /* ===================================================== */
 
-const db = new Database(path.join(__dirname, "protocolhub.db"));
+const db = new Database(path.join(APP_DIR, "protocolhub.db"));
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS nft_access (
@@ -504,8 +504,7 @@ const redis = process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_RE
 if (redis) console.log('[CACHE] Upstash Redis connected');
 else console.log('[CACHE] Using in-memory cache');
 
-function getCached(key: string, ttlMs = 60_000): any | null {
-  const CACHE_STATS: Record<string, { hit: number; miss: number }> = {};
+const CACHE_STATS: Record<string, { hit: number; miss: number }> = {};
 function bump(key: string, hit: boolean) {
   const s = (CACHE_STATS[key.split(":")[0]] ||= { hit: 0, miss: 0 });
   hit ? s.hit++ : s.miss++;
@@ -516,12 +515,6 @@ function getCached(key: string, ttlMs = 60_000): any | null {
   bump(key, true);
   return entry.data;
 }
-  function getCached(key: string, ttlMs = 60_000): any | null {
-  const entry = PANEL_CACHE.get(key);
-  if (!entry) return null;
-  if (Date.now() - entry.ts > ttlMs) { PANEL_CACHE.delete(key); return null; }
-  return entry.data;
-  }
 
 function setCache(key: string, data: any): void {
   PANEL_CACHE.set(key, { data, ts: Date.now() });
@@ -2347,13 +2340,13 @@ const threats = [
 
   // Legal pages
   app.get('/privacy-policy', (_req: any, res: any) => {
-    res.sendFile(path.join(__dirname, '../client/public/privacy-policy.html'));
+    res.sendFile(path.join(APP_DIR, '../client/public/privacy-policy.html'));
   });
   app.get('/terms', (_req: any, res: any) => {
-    res.sendFile(path.join(__dirname, '../client/public/terms.html'));
+    res.sendFile(path.join(APP_DIR, '../client/public/terms.html'));
   });
   app.get('/disclaimer', (_req: any, res: any) => {
-    res.sendFile(path.join(__dirname, '../client/public/disclaimer.html'));
+    res.sendFile(path.join(APP_DIR, '../client/public/disclaimer.html'));
   });
 
   app.get("/api/health", (_req: any, res: any) => res.json({ status: "ok", ts: Date.now() }));
@@ -3991,26 +3984,7 @@ Analyse each token based on the platform data context. The spotlight token shoul
   /* 10 min server cache                                 */
   /* =================================================== */
 
-  app.get("/api/explore/news", async (req: any, res: any) => {
-    const { page = "1", limit = "12" } = req.query;
-    const key = "explore:news:v2";
-    const hit  = getCached(key, 20 * 60_000);
-    let allNews: any[];
-
-    if (hit) {
-      allNews = hit.items;
-    } else {
-      // Fan out to all sources in parallel
-      const [cpRes, decryptRes, ctRes, coinDeskRes, blockRes] = await Promise.allSettled([
-        // CryptoPanic — auth_token as query param (not header)
-        process.env.CRYPTOPANIC_API
-          ? axios.get(`https://cryptopanic.com/api/developer/v2/posts/?auth_token=${process.env.CRYPTOPANIC_API}&kind=news&filter=hot&public=true&currencies=SOL,BTC,ETH`)
-          : Promise.reject("no key"),
-        fetchRSS("https://decrypt.co/feed",                       "Decrypt",      "WEB3"),
-        fetchRSS("https://cointelegraph.com/rss",                 "Cointelegraph","MARKET"),
-        fetchRSS("https://www.coindesk.com/arc/outboundfeeds/rss/","CoinDesk",    "MARKET"),
-        fetchRSS("https://www.theblock.co/rss.xml",               "The Block",    "MARKET"),
-        app.get("/api/explore/news-digest", apiLimiter, async (_req: any, res: any) => {
+  app.get("/api/explore/news-digest", apiLimiter, async (_req: any, res: any) => {
   const key = "explore:news-digest";
   const hit = getCached(key, 3 * 60 * 60_000);
   if (hit) return res.json({ ...hit, cached: true });
@@ -4047,6 +4021,26 @@ Analyse each token based on the platform data context. The spotlight token shoul
     return res.status(500).json({ error: "Digest failed: " + e.message });
   }
 });
+
+  app.get("/api/explore/news", async (req: any, res: any) => {
+    const { page = "1", limit = "12" } = req.query;
+    const key = "explore:news:v2";
+    const hit  = getCached(key, 20 * 60_000);
+    let allNews: any[];
+
+    if (hit) {
+      allNews = hit.items;
+    } else {
+      // Fan out to all sources in parallel
+      const [cpRes, decryptRes, ctRes, coinDeskRes, blockRes] = await Promise.allSettled([
+        // CryptoPanic — auth_token as query param (not header)
+        process.env.CRYPTOPANIC_API
+          ? axios.get(`https://cryptopanic.com/api/developer/v2/posts/?auth_token=${process.env.CRYPTOPANIC_API}&kind=news&filter=hot&public=true&currencies=SOL,BTC,ETH`)
+          : Promise.reject("no key"),
+        fetchRSS("https://decrypt.co/feed",                       "Decrypt",      "WEB3"),
+        fetchRSS("https://cointelegraph.com/rss",                 "Cointelegraph","MARKET"),
+        fetchRSS("https://www.coindesk.com/arc/outboundfeeds/rss/","CoinDesk",    "MARKET"),
+        fetchRSS("https://www.theblock.co/rss.xml",               "The Block",    "MARKET"),
       ]);
 
       const merged: any[] = [];
@@ -5253,8 +5247,7 @@ Analyse each token based on the platform data context. The spotlight token shoul
   });
 
   app.get("/api/sync/requests", requireAdmin, (req: any, res: any) => {
-    const req.adminRole === "owner"
-          req.adminUser = session.username || session.role;
+    const isOwner = req.adminRole === "owner";
     const rows = isOwner
       ? db.prepare(`SELECT * FROM sync_requests ORDER BY created_at DESC LIMIT 50`).all()
       : db.prepare(`SELECT * FROM sync_requests WHERE requested_by != 'owner' ORDER BY created_at DESC LIMIT 20`).all();
