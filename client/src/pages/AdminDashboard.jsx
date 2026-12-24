@@ -2377,7 +2377,7 @@ function AdminDashboardInner() {
               onClick={() => {
                 setTab(t.id);
                 if (t.id === "overview") loadOverview();
-                          {tab === "staff"     && <StaffTab onToast={showToast} />}
+                          
               }}>
               <span style={{ fontSize:12, opacity:0.7 }}>{t.icon}</span>
               <span>{t.label}</span>
@@ -2435,9 +2435,10 @@ function AdminDashboardInner() {
           {tab === "threats"   && <ThreatPanel   onToast={showToast} />}
           {tab === "api"       && <ApiHealthPanel />}
           {tab === "audit"     && <AuditLogPanel />}
-          {tab === "sync"      && <SyncTab role={role} onToast={t => showToast(t.msg, t.type === "info" ? "success" : t.type)} />
-          {tab === "features"   && <FeaturesTab role={role} onToast={showToast} />}
-        </div>
+          {tab === "sync"      && <SyncTab role={role} onToast={t => showToast(t.msg, t.type === "info" ? "success" : t.type)} />}
+          {tab === "features"  && <FeaturesTab role={role} onToast={showToast} />}
+          {tab === "staff"     && <StaffTab onToast={showToast} />}
+        </div>{
       </div>
 
       {toast && <Toast msg={toast.msg} type={toast.type} onDone={() => setToast(null)} />}
