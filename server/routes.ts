@@ -1018,6 +1018,7 @@ async function fetchRSS(url: string, source: string, defaultTag: string): Promis
         tag,
         time:        rssTimeAgo(pubDate),
         publishedAt: pubDate ? new Date(pubDate).getTime() : 0,
+        link: cleanHtml(get('link')),
       });
     }
     return items;
