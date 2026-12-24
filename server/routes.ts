@@ -1157,43 +1157,43 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // ── Auth ───────────────────────────────────────────
   // ── Auth: Login (step 1 — password) ───────────────
   app.post("/api/auth/login", checkIpBlock, authLimiter, (req: any, res: any) => {
-    const { password } = req.body;
-    if (!password) return res.status(401).json({ error: "Password required" });
+  const { password, username } = req.body;
+  const uname = String(username || "").trim().toLowerCase();
+  if (!password) return res.status(401).json({ error: "Password required" });
 
-    // Determine role from password
-    let role: string | null = null;
-    const OWNER_PW    = process.env.OWNER_PASSWORD;
-    const ADMIN_PW    = process.env.ADMIN_PASSWORD;
-    const MOD_PW      = process.env.MODERATOR_PASSWORD;
+  let role: string | null = null;
+  if (process.env.OWNER_PASSWORD && password === process.env.OWNER_PASSWORD) role = "owner";
+  else if (process.env.ADMIN_PASSWORD && password === process.env.ADMIN_PASSWORD) role = "admin";
+  else if (process.env.MODERATOR_PASSWORD && password === process.env.MODERATOR_PASSWORD) role = "moderator";
 
-    if (OWNER_PW && password === OWNER_PW)       role = "owner";
-    else if (ADMIN_PW && password === ADMIN_PW)  role = "admin";
-    else if (MOD_PW && password === MOD_PW)      role = "moderator";
+  if (role === "admin" || role === "moderator") {
+    const s = db.prepare(`SELECT * FROM staff WHERE username=? AND active=1`).get(uname) as any;
+    if (!s || s.role !== role) role = null;
+    else db.prepare(`UPDATE staff SET last_login=strftime('%s','now') WHERE username=?`).run(uname);
+  }
 
-    if (!role) {
-      const ip = req.ip || req.headers['x-forwarded-for'] || 'unknown';
-      logSecurity.run('FAILED_LOGIN', ip, null,
-        `Failed login attempt — wrong password from ${ip}`, 'medium');
-      logAudit.run('FAILED_LOGIN', 'unknown', null, `Failed login from IP: ${ip}`);
-      return res.status(401).json({ error: "Invalid password" });
-    }
+  if (!role) {
+    const ip = req.ip || req.headers["x-forwarded-for"] || "unknown";
+    logSecurity.run("FAILED_LOGIN", ip, null, `Failed login (user "${uname || "-"}") from ${ip}`, "medium");
+    logAudit.run("FAILED_LOGIN", uname || "unknown", null, `Failed login from IP: ${ip}`);
+    return res.status(401).json({ error: "Invalid username or password" });
+  }
 
-    // Moderators — no TOTP, grant session immediately
-    if (role === "moderator") {
-      const token     = crypto.randomBytes(48).toString("hex");
-      const expiresAt = Math.floor(Date.now() / 1000) + 60 * 60 * 8;
-      db.prepare(`INSERT INTO admin_sessions (token, expires_at, role, totp_verified) VALUES (?, ?, ?, 1)`).run(token, expiresAt, role);
-      res.cookie("admin_token", token, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict", maxAge: 60 * 60 * 8 * 1000 });
-      logAudit.run("LOGIN", role, null, `${role} session started`);
-      return res.json({ success: true, role, requiresTotp: false });
-    }
+  const who = role === "owner" ? "owner" : uname;
+  const expiresAt = Math.floor(Date.now() / 1000) + 60 * 60 * 8;
 
-    // Owner/Admin — issue a temp token pending TOTP verification
-    const tempToken = crypto.randomBytes(48).toString("hex");
-    const expiresAt = Math.floor(Date.now() / 1000) + 60 * 60 * 8;
-    db.prepare(`INSERT INTO admin_sessions (token, expires_at, role, totp_verified) VALUES (?, ?, ?, 0)`).run(tempToken, expiresAt, role);
-    return res.json({ success: true, role, requiresTotp: true, tempToken });
-  });
+  if (role === "moderator") {
+    const token = crypto.randomBytes(48).toString("hex");
+    db.prepare(`INSERT INTO admin_sessions (token, expires_at, role, totp_verified, username) VALUES (?, ?, 'moderator', 1, ?)`).run(token, expiresAt, who);
+    res.cookie("admin_token", token, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict", maxAge: 60 * 60 * 8 * 1000 });
+    logAudit.run("LOGIN", who, null, "moderator session started");
+    return res.json({ success: true, role, requiresTotp: false });
+  }
+
+  const tempToken = crypto.randomBytes(48).toString("hex");
+  db.prepare(`INSERT INTO admin_sessions (token, expires_at, role, totp_verified, username) VALUES (?, ?, ?, 0, ?)`).run(tempToken, expiresAt, role, who);
+  return res.json({ success: true, role, requiresTotp: true, tempToken });
+});
 
   // ── Auth: Verify TOTP (step 2) ──────────────────────
   app.post("/api/auth/totp", checkIpBlock, authLimiter, (req: any, res: any) => {
