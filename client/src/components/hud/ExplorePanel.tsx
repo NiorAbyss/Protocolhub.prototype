@@ -443,10 +443,11 @@ function NewsTab() {
   const [hasMore, setHasMore] = useState(false);
   const [total,   setTotal]   = useState(0);
   const [lastMs,  setLastMs]  = useState(0);
-  const [expanded, setExpanded] = useState<number | null>(null);
+    const [expanded, setExpanded] = useState<number | null>(null);
+  const [digest, setDigest] = useState<any>(null);
   const LIMIT = 12;
 
-  const load = useCallback(async (p: number, append = false) => {
+    const load = useCallback(async (p: number, append = false) => {
     if (p === 1) setLoading(true); else setLoadingMore(true);
     try {
       const res  = await fetch(`/api/explore/news?page=${p}&limit=${LIMIT}`);
@@ -456,6 +457,7 @@ function NewsTab() {
       else setNews(data.items);
       setHasMore(data.hasMore);
       setTotal(data.total);
+      if (!append) setDigest(data.digest ?? null);
       setPage(p);
       setLastMs(Date.now());
     } catch {}
