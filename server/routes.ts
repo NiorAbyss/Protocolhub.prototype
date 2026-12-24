@@ -3942,6 +3942,43 @@ Analyse each token based on the platform data context. The spotlight token shoul
         fetchRSS("https://cointelegraph.com/rss",                 "Cointelegraph","MARKET"),
         fetchRSS("https://www.coindesk.com/arc/outboundfeeds/rss/","CoinDesk",    "MARKET"),
         fetchRSS("https://www.theblock.co/rss.xml",               "The Block",    "MARKET"),
+        app.get("/api/explore/news-digest", apiLimiter, async (_req: any, res: any) => {
+  const key = "explore:news-digest";
+  const hit = getCached(key, 3 * 60 * 60_000);
+  if (hit) return res.json({ ...hit, cached: true });
+  const news = (getCached("explore:news:v2", 60 * 60_000) as any)?.items;
+  if (!news?.length) return res.json({ ready: false });
+  const top = news.slice(0, 20);
+  const list = top.map((n: any, i: number) =>
+    `[${i + 1}] ${n.title} (${n.source}, ${n.tag}): ${(n.full || n.snippet || "").slice(0, 350)}`).join("\n");
+  try {
+    const r = await axios.post("https://api.groq.com/openai/v1/chat/completions", {
+      model: "llama-3.3-70b-versatile", max_tokens: 2200, temperature: 0.4,
+      messages: [
+        { role: "system", content: [
+          "You write the ProtocolHub Daily Digest, a newsletter for crypto readers.",
+          "Use ONLY the numbered items given. Never invent facts, numbers or quotes. Write in your own words.",
+          "Return ONLY valid JSON: {\"headline\":\"\",\"intro\":\"\",\"sections\":[{\"title\":\"\",\"body\":\"\",\"sources\":[1,2]}],\"takeaways\":[\"\"]}",
+          "Sections: Top Story, Solana Watch, DeFi & Markets, Security & Risk, What To Watch. Each body 4-6 sentences. 600-900 words total.",
+          "Informational only, not financial advice.",
+        ].join("\n") },
+        { role: "user", content: `Today's items:\n${list}` },
+      ],
+    }, { headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY || ""}`, "Content-Type": "application/json" }, timeout: 45_000 });
+    const raw = (r.data.choices?.[0]?.message?.content ?? "").replace(/```json|```/g, "").trim();
+    const d = JSON.parse(raw);
+    d.sections = (d.sections || []).map((s: any) => ({
+      ...s,
+      sources: (s.sources || []).map((n: number) => top[n - 1]).filter(Boolean)
+        .map((x: any) => ({ source: x.source, title: x.title, link: x.link || null })),
+    }));
+    const payload = { ...d, generatedAt: Date.now(), ready: true };
+    setCache(key, payload);
+    return res.json(payload);
+  } catch (e: any) {
+    return res.status(500).json({ error: "Digest failed: " + e.message });
+  }
+});
       ]);
 
       const merged: any[] = [];
@@ -3963,6 +4000,7 @@ Analyse each token based on the platform data context. The spotlight token shoul
             time:        timeAgo(p.published_at),
             publishedAt: p.published_at ? new Date(p.published_at).getTime() : 0,
             votes:       { positive: p.votes?.positive ?? 0, negative: p.votes?.negative ?? 0 },
+            link: p.url ?? null,
           });
         });
       }
