@@ -2189,6 +2189,7 @@ const TABS = [
   { id:"api",        icon:"↻", label:"API HEALTH", roles:["owner","admin"] },
   { id:"audit",      icon:"▸", label:"AUDIT LOG",  roles:["owner","admin"] },
   { id:"sync",       icon:"⟳", label:"SYNC",        roles:["owner","admin"] },
+  { id:"staff", icon:"☰", label:"STAFF", roles:["owner"] },
 ];
 
 function AdminDashboardInner() {
@@ -2310,6 +2311,7 @@ function AdminDashboardInner() {
               onClick={() => {
                 setTab(t.id);
                 if (t.id === "overview") loadOverview();
+                {tab === "staff" && <StaffTab onToast={showToast} />}
               }}>
               <span style={{ fontSize:12, opacity:0.7 }}>{t.icon}</span>
               <span>{t.label}</span>
