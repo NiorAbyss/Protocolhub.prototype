@@ -1285,7 +1285,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     const session = getSessionFull.get(req.adminToken) as any;
     if (session?.role !== "owner") return res.status(403).json({ error: "Owner only" });
     const { confirm } = req.body;
-    if (confirm !== "LOCK PERMANENTLY") return res.status(400).json({ error: "Type LOCK PERMANENTLY to confirm" });
+    if (confirm !== "LOCK FOREVER") return res.status(400).json({ error: "Type LOCK FOREVER to confirm" });
     lockGatePermanent.run();
     logAudit.run("GATE_LOCKED", "owner", null, "Gate permanently locked — cannot be disabled");
     return res.json({ success: true, gateLocked: true });
