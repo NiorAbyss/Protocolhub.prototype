@@ -4456,31 +4456,19 @@ Analyse each token based on the platform data context. The spotlight token shoul
       const screenResults = new Map<string, { riskScore: number; riskLevel: string; passedScreen: boolean }>();
 
       await Promise.allSettled(candidates.slice(0, 10).map(async (p: any) => {
-        const addr = p.baseToken?.address;
-        if (!addr) return;
-        try {
-          const gp = await axios.get(`https://api.gopluslabs.io/api/v1/token_security/solana?contract_addresses=${addr}`)
-            .catch(() => ({ data: { result: {} } }));
-          const info     = gp.data?.result?.[addr.toLowerCase()] || {};
-          const isHoney  = info.is_honeypot      === '1';
-          const isMint   = info.is_mintable       === '1';
-          const sellTax  = parseFloat(info.sell_tax  || '0');
-          const buyTax   = parseFloat(info.buy_tax   || '0');
-
-          let riskScore = 0;
-          if (isHoney)       riskScore += 80;
-          if (isMint)        riskScore += 20;
-          if (sellTax > 10)  riskScore += 20;
-          if (buyTax  > 10)  riskScore += 10;
-          riskScore = Math.min(100, riskScore);
-
-          screenResults.set(addr, {
-            riskScore,
-            riskLevel:    riskScore >= 70 ? 'DANGER' : riskScore >= 30 ? 'CAUTION' : 'SAFE',
-            passedScreen: !isHoney && sellTax < 20 && riskScore < 60,
-          });
-        } catch {}
-      }));
+  const addr = p.baseToken?.address;
+  if (!addr) return;
+  const rc = await rugCheck(addr);
+  if (!rc) return;   // no report stays CAUTION, not "passed"
+  const danger = rc.risks.filter((x: any) => x.level === "danger").length;
+  const warn   = rc.risks.filter((x: any) => x.level === "warn").length;
+  const riskScore = Math.min(100, danger * 40 + warn * 15);
+  screenResults.set(addr, {
+    riskScore,
+    riskLevel: riskScore >= 70 ? "DANGER" : riskScore >= 30 ? "CAUTION" : "SAFE",
+    passedScreen: danger === 0 && riskScore < 60,
+  });
+}));
 
       const pools = candidates.map((p: any) => {
         const addr      = p.baseToken?.address ?? '';
