@@ -2438,7 +2438,7 @@ function AdminDashboardInner() {
           {tab === "sync"      && <SyncTab role={role} onToast={t => showToast(t.msg, t.type === "info" ? "success" : t.type)} />}
           {tab === "features"  && <FeaturesTab role={role} onToast={showToast} />}
           {tab === "staff"     && <StaffTab onToast={showToast} />}
-        </div>{
+        </div>
       </div>
 
       {toast && <Toast msg={toast.msg} type={toast.type} onDone={() => setToast(null)} />}
