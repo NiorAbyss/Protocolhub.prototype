@@ -5099,7 +5099,7 @@ Analyse each token based on the platform data context. The spotlight token shoul
 
   // ── POST /api/sync/request — admin submits sync request to owner ──────────
   app.post("/api/sync/request", requireAdmin, (req: any, res: any) => {
-    const session = (req as any).adminSession;
+    const session = { role: req.adminRole };
     if (!session) return res.status(401).json({ error: "Unauthorized" });
 
     // Block if already a pending/active request
