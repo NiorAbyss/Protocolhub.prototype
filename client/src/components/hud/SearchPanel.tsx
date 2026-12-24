@@ -272,10 +272,10 @@ function WalletCard({ w }: { w: WalletResult }) {
 
       {/* Stats grid */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 12 }}>
-        <StatBox label="REALISED PnL"  value={`${w.realisedPnl >= 0 ? '+' : ''}$${fmtBig(Math.abs(w.realisedPnl))}`} color={w.realisedPnl >= 0 ? C.green : C.red} />
-        <StatBox label="WIN RATE"      value={`${w.winRate.toFixed(1)}%`} color={w.winRate > 55 ? C.green : w.winRate > 45 ? C.yellow : C.red} />
-        <StatBox label="TOTAL TRADES"  value={w.totalTrades.toString()} color={C.cyan} />
-        <StatBox label="AVG HOLD TIME" value={fmtMs(w.avgHoldMs)} />
+        <StatBox label="REALISED PnL"  value={w.totalTrades ? `${w.realisedPnl >= 0 ? '+' : '-'}$${fmtBig(Math.abs(w.realisedPnl))}` : '—'} color={!w.totalTrades ? C.silver : w.realisedPnl >= 0 ? C.green : C.red} />
+        <StatBox label="WIN RATE"      value={w.totalTrades ? `${w.winRate.toFixed(1)}%` : '—'} color={!w.totalTrades ? C.silver : w.winRate > 55 ? C.green : w.winRate > 45 ? C.yellow : C.red} />
+        <StatBox label="CLOSED TOKENS"  value={w.totalTrades.toString()} color={C.cyan} />
+        <StatBox label="AVG HOLD TIME" value={w.totalTrades ? fmtMs(w.avgHoldMs) : '—'} />
         <StatBox label="SOL BALANCE"   value={`${w.solBalance.toFixed(3)} SOL`} color={C.solPurple} />
         <StatBox label="TOP DEX"       value={w.topDexes[0] ?? '—'} color={C.cyanDim} />
       </div>
