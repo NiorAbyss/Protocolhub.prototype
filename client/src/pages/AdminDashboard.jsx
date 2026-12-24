@@ -1204,7 +1204,7 @@ function LoginPage({ onLogin }) {
   const [role,      setRole]      = useState(null);
   const [loading,   setLoading]   = useState(false);
   const [error,     setError]     = useState(null);
-
+  const [username, setUsername] = useState("");
   async function login() {
     if (!password) return;
     setLoading(true); setError(null);
