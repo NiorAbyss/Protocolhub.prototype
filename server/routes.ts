@@ -1477,6 +1477,7 @@ app.delete("/api/admin/staff/:username", requireOwner, (req: any, res: any) => {
       revoked_at: h.revoked_at ? new Date(h.revoked_at * 1000).toISOString() : null,
       is_expired: h.expires_at ? h.expires_at < now : false,
     }));
+    if (filter === "expired") holders = holders.filter(h => h.is_expired && !h.revoked);
     return res.json({ holders, count: holders.length });
   });
 
