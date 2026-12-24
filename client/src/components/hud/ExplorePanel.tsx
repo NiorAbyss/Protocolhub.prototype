@@ -550,7 +550,11 @@ function NewsTab() {
               </div>
               {isOpen && (
                 <div style={{ marginTop: 8, padding: '8px 10px', background: 'rgba(0,0,0,0.3)', borderRadius: 4, borderLeft: `2px solid ${tagColor}44` }}>
-                  <p style={{ fontSize: 9, color: C.silver, lineHeight: 1.7, margin: 0 }}>{item.snippet}</p>
+                  <p style={{ fontSize: 10, color: C.silver, lineHeight: 1.8, margin: 0, whiteSpace: 'pre-wrap' }}>{item.full || item.snippet}</p>
+{item.link && (
+  <a href={item.link} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()}
+    style={{ display: 'inline-block', marginTop: 8, fontSize: 8, color: C.cyan, letterSpacing: 2 }}>READ FULL ARTICLE ↗</a>
+)}
                   {item.votes && totalVotes > 0 && (
                     <div style={{ display: 'flex', gap: 12, marginTop: 8 }}>
                       <span style={{ fontSize: 8, color: C.green }}>▲ {item.votes.positive} bullish</span>
