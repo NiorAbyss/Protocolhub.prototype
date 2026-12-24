@@ -1206,8 +1206,17 @@ function LoginPage({ onLogin }) {
   const [loading,   setLoading]   = useState(false);
   const [error,     setError]     = useState(null);
   const [username, setUsername] = useState("");
-  async function login() {
-    JSON.stringify({ username, password })
+    async function login() {
+    if (!password) return;
+    setLoading(true); setError(null);
+    try {
+      const res = await api("/auth/login", { method:"POST", body: JSON.stringify({ username, password }) });
+      if (res.tempToken) { setTempToken(res.tempToken); setRole(res.role); setStep("totp"); }
+      else if (res.success) onLogin(res.role);
+      else setError(res.error || "Login failed");
+    } catch (e) { setError(e.message); }
+    setLoading(false);
+    }
 
   async function verifyTotp() {
     if (!totpCode || totpCode.length !== 6) { setError("Enter your 6-digit code"); return; }
