@@ -492,6 +492,34 @@ function NewsTab() {
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto', scrollbarWidth: 'thin', scrollbarColor: 'rgba(0,180,255,0.15) transparent' }}>
+       {digest && tag === 'ALL' && (
+  <div style={{ margin: '8px 0 12px', padding: 14, border: `1px solid ${C.borderHi}`, borderRadius: 6, background: C.cyanFaint }}>
+    <div style={{ fontSize: 8, color: C.cyanDim, letterSpacing: 3, marginBottom: 6 }}>◈ HUB DAILY DIGEST</div>
+    <div style={{ fontFamily: FH, fontSize: 20, letterSpacing: 2, color: C.text, marginBottom: 8 }}>{digest.headline}</div>
+    <p style={{ fontSize: 10, color: C.silver, lineHeight: 1.8, margin: '0 0 12px' }}>{digest.intro}</p>
+    {digest.sections.map((s: any, i: number) => (
+      <div key={i} style={{ marginBottom: 12 }}>
+        <div style={{ fontSize: 9, color: C.cyan, letterSpacing: 2, fontWeight: 700, marginBottom: 4 }}>{String(s.title).toUpperCase()}</div>
+        <p style={{ fontSize: 10, color: C.text, lineHeight: 1.8, margin: 0 }}>{s.body}</p>
+        <div style={{ marginTop: 4 }}>
+          {s.sources?.filter((x: any) => x.link).map((x: any, j: number) => (
+            <a key={j} href={x.link} target="_blank" rel="noopener noreferrer"
+              style={{ fontSize: 8, color: C.cyanDim, marginRight: 10 }}>{x.source} ↗</a>
+          ))}
+        </div>
+      </div>
+    ))}
+    {digest.takeaways?.length > 0 && (
+      <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 8 }}>
+        <div style={{ fontSize: 8, color: C.yellow, letterSpacing: 2, marginBottom: 4 }}>KEY TAKEAWAYS</div>
+        {digest.takeaways.map((t: string, i: number) => (
+          <div key={i} style={{ fontSize: 10, color: C.silver, lineHeight: 1.7 }}>▸ {t}</div>
+        ))}
+      </div>
+    )}
+    <div style={{ fontSize: 7, color: C.dim, marginTop: 8 }}>AI summary of the headlines below · informational only, not financial advice</div>
+  </div>
+)} 
         {loading && <Loader />}
         {!loading && filtered.map((item, i) => {
           const tagColor = TAG_COLOR[item.tag as NewsTag] ?? C.cyan;
