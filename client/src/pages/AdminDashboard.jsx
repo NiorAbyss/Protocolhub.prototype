@@ -2377,7 +2377,7 @@ function AdminDashboardInner() {
               onClick={() => {
                 setTab(t.id);
                 if (t.id === "overview") loadOverview();
-                {tab === "staff" && <StaffTab onToast={showToast} />}
+                          {tab === "staff"     && <StaffTab onToast={showToast} />}
               }}>
               <span style={{ fontSize:12, opacity:0.7 }}>{t.icon}</span>
               <span>{t.label}</span>
