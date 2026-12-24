@@ -466,6 +466,7 @@ function requireAdmin(req: any, res: any, next: any) {
   }
   req.adminToken = token;
   req.adminRole  = session.role || "admin";
+  req.adminUser = session.username || session.role;
   next();
 }
 
