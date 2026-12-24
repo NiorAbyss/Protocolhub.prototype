@@ -1379,7 +1379,36 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       "Denied request #" + id + " from " + r.requested_by + ". Reason: " + (denyReason || "none given"));
     return res.json({ success: true });
   });
-
+app.get("/api/admin/staff", requireOwner, (_req: any, res: any) => {
+  const staff = (db.prepare(`SELECT * FROM staff ORDER BY created_at DESC`).all() as any[]).map(s => ({
+    ...s, created_at: new Date(s.created_at * 1000).toISOString(),
+    last_login: s.last_login ? new Date(s.last_login * 1000).toISOString() : null }));
+  res.json({ staff });
+});
+app.post("/api/admin/staff", requireOwner, (req: any, res: any) => {
+  const username = String(req.body.username || "").trim().toLowerCase();
+  const role = req.body.role;
+  if (!/^[a-z0-9_.-]{3,24}$/.test(username) || username === "owner")
+    return res.status(400).json({ error: "Username: 3-24 letters, numbers, . _ -" });
+  if (!["admin", "moderator"].includes(role)) return res.status(400).json({ error: "Role must be admin or moderator" });
+  try { db.prepare(`INSERT INTO staff (username, role) VALUES (?, ?)`).run(username, role); }
+  catch { return res.status(409).json({ error: "Username already exists" }); }
+  logAudit.run("STAFF_ADDED", "owner", null, `${username} (${role})`);
+  res.json({ success: true });
+});
+app.post("/api/admin/staff/:username/active", requireOwner, (req: any, res: any) => {
+  const active = req.body.active ? 1 : 0;
+  db.prepare(`UPDATE staff SET active=? WHERE username=?`).run(active, req.params.username);
+  if (!active) db.prepare(`DELETE FROM admin_sessions WHERE username=?`).run(req.params.username);
+  logAudit.run(active ? "STAFF_ENABLED" : "STAFF_DISABLED", "owner", null, req.params.username);
+  res.json({ success: true });
+});
+app.delete("/api/admin/staff/:username", requireOwner, (req: any, res: any) => {
+  db.prepare(`DELETE FROM staff WHERE username=?`).run(req.params.username);
+  db.prepare(`DELETE FROM admin_sessions WHERE username=?`).run(req.params.username);
+  logAudit.run("STAFF_REMOVED", "owner", null, req.params.username);
+  res.json({ success: true });
+});
   // ── Admin ──────────────────────────────────────────
   app.get("/api/admin/overview", requireAdmin, async (_req: any, res: any) => {
     const mintStats   = getMintCount.get() as any;
