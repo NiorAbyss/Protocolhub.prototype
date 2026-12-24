@@ -285,7 +285,13 @@ db.exec(`
     created_at DATETIME DEFAULT (datetime('now'))
   );
 `);
-
+db.exec(`
+  CREATE TABLE IF NOT EXISTS staff (
+    username TEXT PRIMARY KEY, role TEXT NOT NULL, active INTEGER DEFAULT 1,
+    created_at INTEGER DEFAULT (strftime('%s','now')), last_login INTEGER
+  );
+`);
+try { db.exec(`ALTER TABLE admin_sessions ADD COLUMN username TEXT`); } catch {}
 // Access log — rate/threat detection, one row per authenticated request
 db.exec(`
   CREATE TABLE IF NOT EXISTS access_log (
