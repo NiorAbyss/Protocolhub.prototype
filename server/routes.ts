@@ -1651,7 +1651,15 @@ app.delete("/api/admin/staff/:username", requireOwner, (req: any, res: any) => {
           WHERE severity='critical' AND created_at > strftime('%s','now','-1 day')
         `).get() as any)?.c || 0,
       };
-
+     const ts = (s: string) => new Date(s.replace(" ", "T") + "Z").getTime();
+const threats = [
+  ...failedLogins.map((r: any) => ({ type: "BRUTE_FORCE", severity: r.attempts >= 5 ? "high" : "medium", wallet: r.ip,
+    reason: `${r.attempts} failed logins from this IP`, reqCount: r.attempts, firstSeen: ts(r.first_seen), lastSeen: ts(r.last_seen) })),
+  ...revokedBypass.map((r: any) => ({ type: "EXPIRED_BYPASS", severity: "high", wallet: r.wallet,
+    reason: `Revoked wallet tried gated access ${r.attempts}x`, reqCount: r.attempts, firstSeen: ts(r.first_seen), lastSeen: ts(r.last_seen) })),
+  ...rateAbuse.map((r: any) => ({ type: "BOT", severity: r.req_count > 1000 ? "high" : "medium", wallet: r.wallet,
+    reason: `${r.req_count} requests in 24h`, reqCount: r.req_count, firstSeen: ts(r.first_seen), lastSeen: ts(r.last_seen) })),
+];
       return res.json({ summary, failedLogins, bruteForce, blockedIps, revokedBypass, rateAbuse });
     } catch (e: any) {
       return res.json({ summary: {}, failedLogins: [], bruteForce: [], blockedIps: [], revokedBypass: [], rateAbuse: [], error: e.message });
