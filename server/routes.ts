@@ -1076,6 +1076,17 @@ async function verifyUsdcPayment(txSignature: string, payer: string, minUsd: num
   if (!paid) return { ok: false, error: "No matching USDC payment to the treasury." };
   return { ok: true, amount: Number(paid.tokenAmount) };
 }
+  async function rugCheck(mint: string) {
+  const key = `protocol:rugcheck:${mint}`;
+  const hit = getCached(key, 30 * 60_000);
+  if (hit) return hit;
+  try {
+    const r = await axios.get(`https://api.rugcheck.xyz/v1/tokens/${mint}/report/summary`, { timeout: 8000 });
+    const out = { risks: (r.data?.risks ?? []).map((x: any) => ({ name: x.name, level: x.level })) };
+    setCache(key, out);
+    return out;
+  } catch { return null; }
+  }
 export async function registerRoutes(httpServer: Server, app: Express): Promise<Server> {
 
   initLiveWebSocket();
