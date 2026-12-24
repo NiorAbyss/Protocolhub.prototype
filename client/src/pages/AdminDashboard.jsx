@@ -1238,14 +1238,18 @@ function LoginPage({ onLogin }) {
             <div style={{ height:"100%", background:`linear-gradient(90deg,transparent,${C.cyan},transparent)`,
               animation:"adm-scan 3s linear infinite" }} />
           </div>
-
+         <div>
+  <div style={{ fontSize:8, color:C.textFaint, letterSpacing:3, marginBottom:6 }}>USERNAME <span style={{opacity:.6}}>(STAFF ONLY · OWNER LEAVES BLANK)</span></div>
+  <input className="adm-input" placeholder="username" value={username}
+    onChange={e => setUsername(e.target.value)} autoCapitalize="none" autoFocus />
+</div>
           {step === "password" ? (
             <div style={{ display:"flex", flexDirection:"column", gap:12 }}>
               <div>
                 <div style={{ fontSize:8, color:C.textFaint, letterSpacing:3, marginBottom:6 }}>PASSWORD</div>
                 <input className="adm-input" type="password" placeholder="Enter password..."
                   value={password} onChange={e => setPassword(e.target.value)}
-                  onKeyDown={e => e.key === "Enter" && login()} autoFocus />
+                  onKeyDown={e => e.key === "Enter" && login()}  />
               </div>
               {error && <div style={{ color:C.red, fontSize:9, letterSpacing:1 }}>⚑ {error}</div>}
               <button className="adm-btn" onClick={login} disabled={loading || !password}
