@@ -110,14 +110,15 @@ function injectStyles() {
 }
 
 // ─── API ──────────────────────────────────────────────────────────────────────
-async function api(path, opts = {}) {
+async function api(path, opts = {}, legacyBody) {
+  if (typeof opts === "string") opts = { method: opts, body: JSON.stringify(legacyBody ?? {}) };
   const res = await fetch(API + path, {
-    credentials: "include",
+    credentials: "include", ...opts,
     headers: { "Content-Type": "application/json", ...opts.headers },
-    ...opts,
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
 }
 
 // ─── UTILS ────────────────────────────────────────────────────────────────────
