@@ -577,9 +577,16 @@ const res = await fetch('/api/nft/confirm-mint', {
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({ wallet, txSignature: sig, tier: selectedTier }),
 });
+// 409 = this payment is already recorded (e.g. the first reply got lost).
+// Clear it so the user isn't stuck retrying, then re-check their access.
+if (res.status === 409) {
+  localStorage.removeItem(key);
+  onSuccess();
+  throw new Error(`This payment was already used. If access doesn't appear, keep this ID: ${sig}`);
+}
 if (!res.ok) throw new Error(`Paid, but mint failed. Keep this ID: ${sig}`);
 localStorage.removeItem(key);
-setTxSignature(sig);
+setTxSig(sig);
 setStep('done');
 onSuccess();
 
@@ -1164,7 +1171,7 @@ const WALLETS = [
 ];
 
 /* ─── WALLET BUTTON (header) ─────────────────────────────────────────────── */
-function WalletButton({ onOpen }: { onOpen: () => void }) {
+function WalletButton({ onOpen, locked }: { onOpen: () => void; locked: boolean }) {
   const { wallet, publicKey, disconnect, connecting } = useWallet();
   const address = publicKey?.toBase58();
 
@@ -1209,11 +1216,15 @@ function WalletButton({ onOpen }: { onOpen: () => void }) {
 
   return (
     <button onClick={onOpen}
+      disabled={locked}
+      title={locked ? 'Accept the terms to connect' : undefined}
       style={{
         fontFamily: FM, fontSize: 9, letterSpacing: 2,
-        color: C.cyan, background: C.cyanFaint,
-        border: `1px solid ${C.borderHi}`, borderRadius: 3,
-        padding: '5px 14px', cursor: 'pointer',
+        color: locked ? C.faint : C.cyan,
+        background: locked ? 'transparent' : C.cyanFaint,
+        border: `1px solid ${locked ? C.border : C.borderHi}`, borderRadius: 3,
+        padding: '5px 14px', cursor: locked ? 'not-allowed' : 'pointer',
+        opacity: locked ? 0.5 : 1,
       }}>
       CONNECT
     </button>
@@ -1450,6 +1461,14 @@ function WalletSelectorModal({ onClose, onSelected }: { onClose: () => void; onS
   );
 }
 
+/* ─── TERMS AGREEMENT ────────────────────────────────────────────────────── */
+// Change the version suffix when your terms change, so users must accept again.
+const TERMS_KEY = 'ph_terms_accepted_v1';
+
+function loadAgreed(): boolean {
+  try { return localStorage.getItem(TERMS_KEY) === '1'; } catch { return false; }
+}
+
 /* ─── MAIN COMPONENT ─────────────────────────────────────────────────────── */
 export default function ConnectPanel() {
   const wallets = useMemo(() => [
@@ -1458,22 +1477,32 @@ export default function ConnectPanel() {
     new BackpackWalletAdapter(),
   ], []);
 
+  const [agreed, setAgreed] = useState(loadAgreed);
+
+  const toggleAgreed = useCallback(() => setAgreed(v => !v), []);
+
+  useEffect(() => {
+    try {
+      if (agreed) localStorage.setItem(TERMS_KEY, '1');
+      else localStorage.removeItem(TERMS_KEY);
+    } catch {}
+  }, [agreed]);
+
   return (
     <ConnectionProvider endpoint={`${window.location.origin}/api/rpc`}>
-      <WalletProvider wallets={wallets} autoConnect>
-        <ConnectPanelInner />
+      <WalletProvider wallets={wallets} autoConnect={agreed}>
+        <ConnectPanelInner agreed={agreed} onAgree={toggleAgreed} />
       </WalletProvider>
     </ConnectionProvider>
   );
 }
 
-function ConnectPanelInner() {
+function ConnectPanelInner({ agreed, onAgree }: { agreed: boolean; onAgree: () => void }) {
   const { publicKey, disconnect, connecting } = useWallet();
   const [phantomDirectWallet, setPhantomDirectWallet] = useState<string | null>(null);
   const wallet = publicKey?.toBase58() ?? phantomDirectWallet ?? null;
 
   const [walletModal, setWalletModal] = useState(false);
-  const [agreed, setAgreed] = useState(false);
   const [access,    setAccess]    = useState<AccessInfo | null>(null);
   const [price,     setPrice]     = useState<PriceInfo | null>(null);
   const [checking,  setChecking]  = useState(false);
@@ -1517,9 +1546,15 @@ function ConnectPanelInner() {
 
   useEffect(() => {
     const phantom = (window as any).phantom?.solana;
-    if (!phantom || wallet) return;
+    if (!phantom || !agreed) return;   // never connect before the terms are accepted
+
+    const onAccountChanged = (pk: any) => {
+      if (pk) { setPhantomDirectWallet(pk.toString()); checkAccess(pk.toString()); }
+      else { setPhantomDirectWallet(null); setAccess(null); }
+    };
 
     async function tryPhantomDirect() {
+      if (wallet) return;
       try {
         if (phantom.isConnected && phantom.publicKey) {
           const pk = phantom.publicKey.toString();
@@ -1527,7 +1562,8 @@ function ConnectPanelInner() {
           checkAccess(pk);
           return;
         }
-        const resp = await phantom.connect();
+        // onlyIfTrusted: reconnects a previously approved site, never opens a popup
+        const resp = await phantom.connect({ onlyIfTrusted: true });
         const pk = resp.publicKey.toString();
         setPhantomDirectWallet(pk);
         checkAccess(pk);
@@ -1536,11 +1572,9 @@ function ConnectPanelInner() {
 
     tryPhantomDirect();
 
-    phantom.on?.('accountChanged', (pk: any) => {
-      if (pk) { setPhantomDirectWallet(pk.toString()); checkAccess(pk.toString()); }
-      else { setPhantomDirectWallet(null); setAccess(null); }
-    });
-  }, []);
+    phantom.on?.('accountChanged', onAccountChanged);
+    return () => { phantom.off?.('accountChanged', onAccountChanged); };
+  }, [agreed]);
 
   function handleMintSuccess() {
     if (wallet) checkAccess(wallet);
@@ -1583,7 +1617,7 @@ function ConnectPanelInner() {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {wallet && <LiveDot color={C.green} />}
-          <WalletButton onOpen={() => setWalletModal(true)} />
+          <WalletButton onOpen={() => setWalletModal(true)} locked={!agreed} />
         </div>
       </div>
 
@@ -1602,7 +1636,7 @@ function ConnectPanelInner() {
       )}
 
       {!checking && !connecting && !wallet && (
-        <NoWalletState onConnect={() => setWalletModal(true)} agreed={agreed} onAgree={() => setAgreed(v => !v)} />
+        <NoWalletState onConnect={() => setWalletModal(true)} agreed={agreed} onAgree={onAgree} />
       )}
 
       {!checking && wallet && access?.status === 'revoked' && (
