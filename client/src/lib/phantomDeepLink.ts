@@ -40,7 +40,7 @@ export const STORAGE = {
   MINT_STEP:       'ph_mint_step',     // for UI state restoration on redirect
 } as const;
 
-export const APP_URL      = 'https://protocolhub.site';
+export const APP_URL      = 'https://protocolhub.space';
 export const CLUSTER      = 'mainnet-beta';
 
 // ─── Dapp keypair ─────────────────────────────────────────────────────────
