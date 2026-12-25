@@ -40,7 +40,11 @@ const APP_DIR = path.join(process.cwd(), "server");
 /* DATABASE SETUP                                        */
 /* ===================================================== */
 
-const db = new Database(path.join(APP_DIR, "protocolhub.db"));
+// On Railway, RAILWAY_VOLUME_MOUNT_PATH is set automatically once a volume is attached
+const DB_DIR = process.env.RAILWAY_VOLUME_MOUNT_PATH || APP_DIR;
+const DB_FILE = path.join(DB_DIR, "protocolhub.db");
+console.log(`[DB] Using ${DB_FILE}`);
+const db = new Database(DB_FILE);
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS nft_access (
