@@ -1111,8 +1111,8 @@ async function verifyUsdcPayment(txSignature: string, payer: string, minUsd: num
       tx = r.data?.[0] ?? null;
     } catch {}
   }
-  if (!tx)                  return { ok: false, error: "Transaction not found yet. Try again shortly." };
-  if (tx.transactionError)  return { ok: false, error: "Payment transaction failed on-chain." };
+  if (!tx)                  return { ok: false, pending: true, error: "Transaction not found yet. Try again shortly." };
+  if (tx.transactionError)  return { ok: false, failed: true, error: "Payment transaction failed on-chain." };
 
   const age = Math.floor(Date.now() / 1000) - (tx.timestamp || 0);
   if (age > 86400)          return { ok: false, error: "Payment is too old." };
@@ -1123,7 +1123,12 @@ async function verifyUsdcPayment(txSignature: string, payer: string, minUsd: num
     t.fromUserAccount === payer &&
     t.toUserAccount === treasury &&
     Number(t.tokenAmount) >= minUsd - 0.000001);
-  if (!paid) return { ok: false, error: "No matching USDC payment to the treasury." };
+  if (!paid) {
+    // Record where the money actually went, for support
+    const sent = (tx.tokenTransfers || []).map((t: any) => `${t.tokenAmount} ${t.mint} ${t.fromUserAccount} -> ${t.toUserAccount}`);
+    logSecurity.run("PAYMENT_MISMATCH", null, payer, `tx=${txSignature} ${sent.join("; ") || "no token transfers"}`, "medium");
+    return { ok: false, error: "No matching USDC payment to the treasury." };
+  }
   return { ok: true, amount: Number(paid.tokenAmount) };
 }
   async function rugCheck(mint: string) {
@@ -2148,7 +2153,7 @@ const threats = [
     : Number(process.env.FULL_MINT_PRICE  || 70);
 
   const check = await verifyUsdcPayment(txSignature, wallet, usdPrice);
-  if (!check.ok) return res.status(400).json({ error: check.error });
+  if (!check.ok) return res.status(check.pending ? 202 : 400).json({ error: check.error, pending: check.pending, failed: check.failed });
 
   try {
     const result = db.transaction(() => {
