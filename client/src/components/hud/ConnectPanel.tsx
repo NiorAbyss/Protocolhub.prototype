@@ -2,7 +2,7 @@
 // NFT access gate — shown to wallets with no active NFT
 // States: no_wallet | none | revoked | expired | grace | gate_open | active
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { ConnectionProvider, WalletProvider, useWallet, useConnection } from '@solana/wallet-adapter-react';
 import { PhantomWalletAdapter } from '@solana/wallet-adapter-phantom';
 import { SolflareWalletAdapter } from '@solana/wallet-adapter-solflare';
@@ -1469,6 +1469,25 @@ function loadAgreed(): boolean {
   try { return localStorage.getItem(TERMS_KEY) === '1'; } catch { return false; }
 }
 
+/* ─── WALLET SIGN-IN ─────────────────────────────────────────────────────── */
+type SignFn = (message: Uint8Array) => Promise<Uint8Array>;
+
+async function postJson(url: string, body: object) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || 'Sign-in failed');
+  return data;
+}
+
+// Asks the wallet to sign a one-time message, unless already signed in
+async function signInWallet(wallet: string, sign: SignFn) {
+  const current = await (await fetch('/api/wallet/session')).json();
+  if (current.wallet === wallet) return;
+  const { message } = await postJson('/api/wallet/nonce', { wallet });
+  const signature = await sign(new TextEncoder().encode(message));
+  await postJson('/api/wallet/verify', { wallet, signature: btoa(String.fromCharCode(...Array.from(signature))) });
+}
+
 /* ─── MAIN COMPONENT ─────────────────────────────────────────────────────── */
 export default function ConnectPanel() {
   const wallets = useMemo(() => [
@@ -1498,7 +1517,10 @@ export default function ConnectPanel() {
 }
 
 function ConnectPanelInner({ agreed, onAgree }: { agreed: boolean; onAgree: () => void }) {
-  const { publicKey, disconnect, connecting } = useWallet();
+  const { publicKey, disconnect, connecting, signMessage } = useWallet();
+  const [signInError, setSignInError] = useState<string | null>(null);
+  const [signInTry,   setSignInTry]   = useState(0);
+  const previousWallet = useRef<string | null>(null);
   const [phantomDirectWallet, setPhantomDirectWallet] = useState<string | null>(null);
   const wallet = publicKey?.toBase58() ?? phantomDirectWallet ?? null;
 
@@ -1540,16 +1562,39 @@ function ConnectPanelInner({ agreed, onAgree }: { agreed: boolean; onAgree: () =
   useEffect(() => { loadPrice(); }, [loadPrice]);
 
   useEffect(() => {
-    if (wallet) checkAccess(wallet);
-    else setAccess(null);
-  }, [wallet]);
+    const previous = previousWallet.current;
+    previousWallet.current = wallet;
+    setSignInError(null);
+    setAccess(null);
+    if (!wallet) {
+      if (previous) fetch('/api/wallet/logout', { method: 'POST' }).catch(() => {});
+      return;
+    }
+
+    const sign: SignFn | undefined = publicKey
+      ? signMessage
+      : async (msg) => (await (window as any).phantom.solana.signMessage(msg, 'utf8')).signature;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        if (!sign) throw new Error('This wallet cannot sign messages');
+        setChecking(true);
+        await signInWallet(wallet, sign);
+        if (!cancelled) await checkAccess(wallet);
+      } catch (e: any) {
+        if (!cancelled) { setSignInError(e?.message || 'Sign-in was cancelled'); setChecking(false); }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [wallet, signInTry]);
 
   useEffect(() => {
     const phantom = (window as any).phantom?.solana;
     if (!phantom || !agreed) return;   // never connect before the terms are accepted
 
     const onAccountChanged = (pk: any) => {
-      if (pk) { setPhantomDirectWallet(pk.toString()); checkAccess(pk.toString()); }
+      if (pk) setPhantomDirectWallet(pk.toString());
       else { setPhantomDirectWallet(null); setAccess(null); }
     };
 
@@ -1559,14 +1604,12 @@ function ConnectPanelInner({ agreed, onAgree }: { agreed: boolean; onAgree: () =
         if (phantom.isConnected && phantom.publicKey) {
           const pk = phantom.publicKey.toString();
           setPhantomDirectWallet(pk);
-          checkAccess(pk);
           return;
         }
         // onlyIfTrusted: reconnects a previously approved site, never opens a popup
         const resp = await phantom.connect({ onlyIfTrusted: true });
         const pk = resp.publicKey.toString();
         setPhantomDirectWallet(pk);
-        checkAccess(pk);
       } catch {}
     }
 
@@ -1632,6 +1675,16 @@ function ConnectPanelInner({ agreed, onAgree }: { agreed: boolean; onAgree: () =
           <span style={{ fontSize: 9, letterSpacing: 3, animation: 'conBlink 1.2s step-end infinite' }}>
             {connecting ? 'CONNECTING...' : 'CHECKING ACCESS...'}
           </span>
+        </div>
+      )}
+
+      {!checking && wallet && signInError && (
+        <div style={{ textAlign: 'center', padding: '40px 0' }}>
+          <div style={{ fontSize: 10, color: C.orange, marginBottom: 14 }}>⚑ {signInError}</div>
+          <button onClick={() => setSignInTry(n => n + 1)}
+            style={{ fontFamily: FM, fontSize: 10, letterSpacing: 2, color: C.cyan, background: C.cyanFaint, border: `1px solid ${C.borderHi}`, borderRadius: 4, padding: '10px 24px', cursor: 'pointer' }}>
+            SIGN MESSAGE TO CONTINUE
+          </button>
         </div>
       )}
 
