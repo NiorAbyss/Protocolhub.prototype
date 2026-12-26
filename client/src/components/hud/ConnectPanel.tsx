@@ -547,45 +547,72 @@ function MintPanel({
       const priceData = await priceRes.json();
 
       const key = `pendingMint:${wallet}`;
-let sig = localStorage.getItem(key);
+      // A saved payment means the user already paid: never charge them twice
+      const saved = localStorage.getItem(key);
+      let sig = '';
+      let lastValid = 0;
+      if (saved?.startsWith('{')) ({ sig, lastValid } = JSON.parse(saved));
+      else if (saved) sig = saved;
 
-if (!sig) { // only pay if no payment is waiting
-  const mint = new PublicKey('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
-  const from = new PublicKey(wallet);
-  const to = new PublicKey(config.treasuryAddress);
-  const tx = new Transaction().add(createTransferInstruction(
-    await getAssociatedTokenAddress(mint, from),
-    await getAssociatedTokenAddress(mint, to),
-    from, Math.round(priceData.usdPrice * 1_000_000)));
-  tx.feePayer = from;
-  setStep('signing');
-  const latest = await connection.getLatestBlockhash('finalized');
-  tx.recentBlockhash = latest.blockhash;
-  sig = await sendTransaction(tx, connection, { maxRetries: 3 });
-  localStorage.setItem(key, sig);
-  setStep('confirming');
-  const result = await connection.confirmTransaction(
-    { signature: sig, ...latest }, 'confirmed');
-  if (result.value.err) {
-    localStorage.removeItem(key);
-    throw new Error('Payment failed on-chain');
-  }
-}
+      if (!sig) {
+        const mint = new PublicKey('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
+        const from = new PublicKey(wallet);
+        const to = new PublicKey(config.treasuryAddress);
+        const tx = new Transaction().add(createTransferInstruction(
+          await getAssociatedTokenAddress(mint, from),
+          await getAssociatedTokenAddress(mint, to),
+          from, Math.round(priceData.usdPrice * 1_000_000)));
+        tx.feePayer = from;
+        setStep('signing');
+        const latest = await connection.getLatestBlockhash('finalized');
+        tx.recentBlockhash = latest.blockhash;
+        sig = await sendTransaction(tx, connection, { maxRetries: 3 });
+        lastValid = latest.lastValidBlockHeight;
+        localStorage.setItem(key, JSON.stringify({ sig, lastValid }));
+      }
 
-const res = await fetch('/api/nft/confirm-mint', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ wallet, txSignature: sig, tier: selectedTier }),
-});
-// 409 = this payment is already recorded (e.g. the first reply got lost).
-// Clear it so the user isn't stuck retrying, then re-check their access.
-if (res.status === 409) {
-  localStorage.removeItem(key);
-  onSuccess();
-  throw new Error(`This payment was already used. If access doesn't appear, keep this ID: ${sig}`);
-}
-if (!res.ok) throw new Error(`Paid, but mint failed. Keep this ID: ${sig}`);
-localStorage.removeItem(key);
+      // The server checks with Helius: who was debited, how much, and where it went
+      setStep('confirming');
+      let confirmed = false;
+      for (let attempt = 0; attempt < 15 && !confirmed; attempt++) {
+        if (attempt) await new Promise(r => setTimeout(r, 6000));
+        let res: Response;
+        try {
+          res = await fetch('/api/nft/confirm-mint', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ wallet, txSignature: sig, tier: selectedTier }),
+          });
+        } catch { continue; }   // network blip: try again
+        const data = await res.json().catch(() => ({}));
+
+        // 409 = already recorded (e.g. an earlier reply got lost)
+        if (res.status === 409) {
+          localStorage.removeItem(key);
+          onSuccess();
+          throw new Error(`This payment was already used. If access doesn't appear, keep this ID: ${sig}`);
+        }
+        if (res.status === 200) { confirmed = true; break; }
+        if (data.failed) {
+          localStorage.removeItem(key);
+          throw new Error('Payment failed on-chain. No USDC was taken.');
+        }
+        if (res.status === 202) {
+          // Expired and unknown to the network = it can never go through
+          if (lastValid && await connection.getBlockHeight('finalized') > lastValid) {
+            const { value } = await connection.getSignatureStatuses([sig], { searchTransactionHistory: true });
+            if (!value[0]) {
+              localStorage.removeItem(key);
+              throw new Error('Your payment never reached the network, so you were not charged. Please try again.');
+            }
+          }
+          continue;
+        }
+        if (res.status === 429 || res.status >= 500) continue;
+        throw new Error(`${data.error || 'Mint failed'} Keep this ID: ${sig}`);
+      }
+      if (!confirmed) throw new Error(`Still confirming. Press mint again shortly, you won't be charged twice. ID: ${sig}`);
+      localStorage.removeItem(key);
 setTxSig(sig);
 setStep('done');
 onSuccess();
