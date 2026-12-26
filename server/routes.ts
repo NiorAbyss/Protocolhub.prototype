@@ -28,6 +28,7 @@ axios.defaults.httpAgent  = httpAgent;
 axios.defaults.httpsAgent = httpsAgent;
 axios.defaults.timeout    = 10000;  // 10s global timeout
 import crypto from "crypto";
+import { PublicKey } from "@solana/web3.js";
 import cookieParser from "cookie-parser";
 import Database from "better-sqlite3";
 import path from "path";
@@ -417,6 +418,49 @@ const getActiveHoldersDelta = db.prepare(`
 `);
 
 /* ===================================================== */
+/* WALLET SIGN-IN — proves the caller owns the wallet    */
+/* ===================================================== */
+const WALLET_COOKIE = "wallet_session";
+const WALLET_TTL    = 7 * 86400;
+// Set SESSION_SECRET, otherwise everyone must sign in again after each restart
+const WALLET_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+const walletNonces  = new Map<string, { message: string; expires: number }>();
+
+const signSession = (payload: string) =>
+  crypto.createHmac("sha256", WALLET_SECRET).update(payload).digest("base64url");
+
+function createWalletToken(wallet: string): string {
+  const payload = `${wallet}.${Math.floor(Date.now() / 1000) + WALLET_TTL}`;
+  return `${payload}.${signSession(payload)}`;
+}
+
+function sessionWallet(req: any): string | null {
+  const [wallet, exp, mac] = String(req.cookies?.[WALLET_COOKIE] || "").split(".");
+  if (!wallet || !exp || !mac) return null;
+  const a = Buffer.from(mac), b = Buffer.from(signSession(`${wallet}.${exp}`));
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return Number(exp) > Date.now() / 1000 ? wallet : null;
+}
+
+function verifyWalletSignature(wallet: string, message: string, signature: string): boolean {
+  try {
+    const key = crypto.createPublicKey({
+      key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(new PublicKey(wallet).toBytes()).toString("base64url") },
+      format: "jwk",
+    });
+    return crypto.verify(null, Buffer.from(message), key, Buffer.from(signature, "base64"));
+  } catch { return false; }
+}
+
+// The wallet in the request body must be the one that signed in
+function requireWallet(req: any, res: any, next: any) {
+  const wallet = sessionWallet(req);
+  if (!wallet || wallet !== req.body?.wallet)
+    return res.status(401).json({ error: "Sign in with this wallet first." });
+  next();
+}
+
+/* ===================================================== */
 /* AUTH MIDDLEWARE                                       */
 /* ===================================================== */
 
@@ -620,6 +664,15 @@ const mintLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders:   false,
   message:   { error: "Too many mint/renew requests." },
+});
+
+// ── Public write routes: 20 req / min per IP ──────────
+const publicWriteLimiter = rateLimit({
+  windowMs:  60_000,
+  max:       20,
+  standardHeaders: true,
+  legacyHeaders:   false,
+  message:   { error: "Too many requests." },
 });
 
 // ── Admin routes: 120 req / min per IP ────────────────
@@ -1062,7 +1115,7 @@ async function verifyUsdcPayment(txSignature: string, payer: string, minUsd: num
   if (tx.transactionError)  return { ok: false, error: "Payment transaction failed on-chain." };
 
   const age = Math.floor(Date.now() / 1000) - (tx.timestamp || 0);
-  if (age > 3600)           return { ok: false, error: "Payment is too old." };
+  if (age > 86400)          return { ok: false, error: "Payment is too old." };
 
   const treasury = process.env.FOUNDER_WALLET;
   const paid = (tx.tokenTransfers || []).find((t: any) =>
@@ -1110,8 +1163,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     if (isSSE(req)) return next();
     return cors({
       origin: [
-        /\.replit\.dev$/,
-        /\.replit\.app$/,
+        ...(process.env.NODE_ENV === "production" ? [] : [/\.replit\.dev$/, /\.replit\.app$/]),
         process.env.SITE_DOMAIN ? `https://${process.env.SITE_DOMAIN}` : '',
         process.env.SITE_DOMAIN ? `https://www.${process.env.SITE_DOMAIN}` : '',
       ].filter(Boolean),
@@ -1148,6 +1200,36 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     next();
   });
 
+  // ── Wallet sign-in ─────────────────────────────────
+  const walletCookie = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict" as const, path: "/" };
+
+  app.post("/api/wallet/nonce", publicWriteLimiter, (req: any, res: any) => {
+    const wallet = String(req.body?.wallet || "");
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) return res.status(400).json({ error: "Invalid wallet" });
+    const now = Date.now();
+    walletNonces.forEach((v, k) => { if (v.expires < now) walletNonces.delete(k); });
+    const message = `Sign in to ProtocolHub\nWallet: ${wallet}\nNonce: ${crypto.randomBytes(16).toString("hex")}\nThis costs nothing and sends no transaction.`;
+    walletNonces.set(wallet, { message, expires: now + 5 * 60_000 });
+    return res.json({ message });
+  });
+
+  app.post("/api/wallet/verify", publicWriteLimiter, (req: any, res: any) => {
+    const { wallet, signature } = req.body || {};
+    const nonce = walletNonces.get(wallet);
+    if (!nonce || nonce.expires < Date.now() || !verifyWalletSignature(wallet, nonce.message, String(signature || "")))
+      return res.status(401).json({ error: "Signature check failed" });
+    walletNonces.delete(wallet);   // one use only
+    res.cookie(WALLET_COOKIE, createWalletToken(wallet), { ...walletCookie, maxAge: WALLET_TTL * 1000 });
+    return res.json({ success: true });
+  });
+
+  app.get("/api/wallet/session", (req: any, res: any) => res.json({ wallet: sessionWallet(req) }));
+
+  app.post("/api/wallet/logout", (_req: any, res: any) => {
+    res.clearCookie(WALLET_COOKIE, walletCookie);
+    return res.json({ success: true });
+  });
+
   // ── Existing posts ─────────────────────────────────
   app.get(api.posts.list.path, async (_req, res) => {
     res.json(await storage.getPosts());
@@ -1157,7 +1239,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     if (!post) return res.status(404).json({ message: "Post not found" });
     res.json(post);
   });
-  app.post(api.posts.create.path, async (req, res) => {
+  app.post(api.posts.create.path, requireAdmin, async (req, res) => {
     try {
       const input = api.posts.create.input.parse(req.body);
       res.status(201).json(await storage.createPost(input));
@@ -1967,13 +2049,13 @@ const threats = [
      REQUIRE-GATE MIDDLEWARE — applied to all panel data routes
      When gate is live:  wallet header must be present + pass /nft/check
      When gate is off:   passes through freely
-     Header: X-Wallet: <base58 public key>
+     Wallet comes from the signed session cookie, never from a header
   ───────────────────────────────────────────────────────────────────────── */
   function requireGate(req: any, res: any, next: any) {
     const gate = getGateSettings.get() as any;
     if (!gate?.gate_live) return next();          // gate off — let everyone through
 
-    const wallet = req.headers["x-wallet"] as string | undefined;
+    const wallet = sessionWallet(req);
     if (!wallet) return res.status(401).json({ error: "Gate is active. Connect your wallet.", gated: true });
 
     const now = Math.floor(Date.now() / 1000);
@@ -2007,14 +2089,14 @@ const threats = [
     return next(); // valid active NFT
   }
 
-  // Apply requireGate to all panel data routes
-  // SSE stream is exempt — browser EventSource cannot send custom headers
-  const GATED_PREFIXES = ["/api/network/", "/api/protocol/", "/api/explore/", "/api/search/", "/api/points/"];
-  const GATE_EXEMPT    = ["/api/protocol/live-stream"];
+  // Apply requireGate to all panel data routes.
+  // Lower-cased because Express matches routes case-insensitively.
+  const GATED = ["/api/network", "/api/protocol", "/api/explore", "/api/search", "/api/points"];
+  const GATE_EXEMPT = ["/api/protocol/moralis-webhook"];   // has its own secret
   app.use((req: any, res: any, next: any) => {
-    if (GATE_EXEMPT.some(p => req.path.startsWith(p))) return next();
-    const isGated = GATED_PREFIXES.some(p => req.path.startsWith(p));
-    if (isGated) return requireGate(req, res, next);
+    const p = req.path.toLowerCase().replace(/\/+$/, "");
+    if (GATE_EXEMPT.includes(p)) return next();
+    if (GATED.some(g => p === g || p.startsWith(g + "/"))) return requireGate(req, res, next);
     return next();
   });
 
@@ -2054,9 +2136,11 @@ const threats = [
   });
 
   app.post("/api/nft/confirm-mint", mintLimiter, async (req: any, res: any) => {
-  const { wallet, txSignature, tier = "bronze" } = req.body;
+  const { wallet, txSignature } = req.body;
+  const tier = "bronze";   // only tier on sale: never trust the client
   if (!wallet || !txSignature) return res.status(400).json({ error: "wallet and txSignature required" });
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) return res.status(400).json({ error: "Invalid wallet" });
+  if ((getAccess.get(wallet) as any)?.revoked) return res.status(403).json({ error: "Access revoked" });
 
   const minted   = (getMintCount.get() as any)?.total_minted || 0;
   const usdPrice = minted < 2000
@@ -2179,50 +2263,6 @@ const threats = [
     });
   });
 
-  // ── NFT: Mint (confirm on-chain tx, record access) ─────────────────────────
-  app.post("/api/nft/mint", async (req: any, res: any) => {
-    const { wallet, txSignature, mintAddress, tier = "bronze" } = req.body;
-    if (!wallet || !txSignature) return res.status(400).json({ error: "wallet and txSignature required" });
-
-    try {
-      // Verify tx on-chain via Helius
-      const heliusRes = await axios.post(
-        `https://api.helius.xyz/v0/transactions?api-key=${process.env.HELIUS_API_B || process.env.HELIUS_API}`,
-        { transactions: [txSignature] }
-      );
-      const tx = heliusRes.data?.[0];
-      if (!tx || tx.transactionError) return res.status(400).json({ error: "Transaction not found or failed" });
-
-      const mintStats  = getMintCount.get() as any;
-      const mintNumber = (mintStats?.total_minted || 0) + 1;
-      const now        = Math.floor(Date.now() / 1000);
-      const expiresAt  = now + 30 * 86400;
-      const usdPrice   = mintNumber <= 2000
-        ? Number(process.env.EARLY_MINT_PRICE || 40)
-        : Number(process.env.FULL_MINT_PRICE  || 70);
-
-      // Grant access
-      grantAccess.run(wallet, tier, mintAddress || txSignature, expiresAt, mintNumber);
-      // Store original price + tx sig
-      db.prepare(`UPDATE nft_access SET original_price=?, price_locked=1, mint_tx_sig=? WHERE wallet=?`)
-        .run(usdPrice, txSignature, wallet);
-      incrementMint.run();
-
-      // Log to nft_history
-      db.prepare(`INSERT INTO nft_history (mint, wallet, event, detail, price_usd, tx_sig) VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(mintAddress || txSignature, wallet, "MINT", `Mint #${mintNumber} — ${tier.toUpperCase()}`, usdPrice, txSignature);
-      logAudit.run("NFT_MINT", "system", wallet, `Mint #${mintNumber} tier=${tier} price=$${usdPrice}`);
-
-      return res.json({
-        success: true, mintNumber, tier,
-        expiresAt: new Date(expiresAt * 1000).toISOString(),
-        daysLeft: 30, txSig: txSignature,
-      });
-    } catch (e: any) {
-      return res.status(500).json({ error: "Mint confirmation failed: " + e.message });
-    }
-  });
-
   // ── NFT: Renew ─────────────────────────────────────────────────────────────
   app.post("/api/nft/renew", mintLimiter, async (req: any, res: any) => {
   const { wallet, txSignature } = req.body;
@@ -2265,32 +2305,56 @@ const threats = [
   }
 });
   // ── NFT: Claim (secondary market transfer) ─────────────────────────────────
-  app.post("/api/nft/claim", async (req: any, res: any) => {
+  app.post("/api/nft/claim", mintLimiter, requireWallet, async (req: any, res: any) => {
     const { wallet, mintAddress } = req.body;
     if (!wallet || !mintAddress) return res.status(400).json({ error: "wallet and mintAddress required" });
 
+    const collectionId = process.env.NFT_COLLECTION_ID;
+    if (!collectionId) return res.status(503).json({ error: "Claims are not available yet." });
+
     try {
-      // Verify wallet actually holds this NFT via Helius
-      const heliusRes = await axios.get(
-        `https://api.helius.xyz/v0/addresses/${wallet}/nfts?api-key=${process.env.HELIUS_API_B || process.env.HELIUS_API}`
+      // Verify the NFT is in the ProtocolHub collection AND held by this wallet
+      const heliusRes = await axios.post(
+        `https://mainnet.helius-rpc.com/?api-key=${process.env.HELIUS_API_B || process.env.HELIUS_API}`,
+        { jsonrpc: "2.0", id: "claim", method: "getAsset", params: { id: mintAddress } },
+        { timeout: 10_000 }
       );
-      const nfts: any[] = heliusRes.data || [];
-      const ownsNft = nfts.some((n: any) =>
-        n.mint === mintAddress ||
-        n.id   === mintAddress ||
-        n.mintAddress === mintAddress
-      );
-      if (!ownsNft) return res.status(403).json({ error: "This wallet does not hold the specified NFT" });
+      const asset = heliusRes.data?.result;
+      const inCollection = (asset?.grouping || []).some((g: any) =>
+        g.group_key === "collection" && g.group_value === collectionId);
+      if (!asset || asset.burnt || !inCollection)
+        return res.status(403).json({ error: "This is not a ProtocolHub NFT." });
+      if (asset.ownership?.owner !== wallet)
+        return res.status(403).json({ error: "This wallet does not hold the specified NFT" });
 
-      // Check if this mint was previously registered
-      const existing = (db.prepare("SELECT * FROM nft_access WHERE mint_address=?").get(mintAddress) as any);
+      const TRANSFERRED = "NFT transferred to new wallet";
+      const rows = db.prepare("SELECT * FROM nft_access WHERE mint_address=?").all(mintAddress) as any[];
+      const own  = getAccess.get(wallet) as any;
 
-      const now      = Math.floor(Date.now() / 1000);
-      const expiresAt = now + 30 * 86400;
+      // A claim must never lift a revocation
+      if ([...rows, own].some(r => r && r.revoked && r.revoke_reason !== TRANSFERRED))
+        return res.status(403).json({ error: "Access revoked" });
+
+      const existing = rows.find(r => !r.revoked) || rows[0];
+
+      const now       = Math.floor(Date.now() / 1000);
+      // Claiming an already registered NFT keeps its expiry (no free extra days)
+      const expiresAt = rows.length
+        ? Math.max(...rows.map(r => r.expires_at || 0))
+        : now + 30 * 86400;
       const mintStats = getMintCount.get() as any;
       const currentPrice = (mintStats?.total_minted || 0) < 2000
         ? Number(process.env.EARLY_MINT_PRICE || 40)
         : Number(process.env.FULL_MINT_PRICE  || 70);
+
+      // Already registered to this wallet: nothing to change
+      if (existing && existing.wallet === wallet && !existing.revoked) {
+        return res.json({
+          success: true, tier: existing.tier || "bronze",
+          expiresAt: new Date(expiresAt * 1000).toISOString(),
+          daysLeft: Math.max(0, Math.ceil((expiresAt - now) / 86400)),
+        });
+      }
 
       // Revoke old wallet if transferred
       if (existing && existing.wallet !== wallet) {
@@ -2314,7 +2378,7 @@ const threats = [
       return res.json({
         success: true, tier: existing?.tier || "bronze",
         expiresAt: new Date(expiresAt * 1000).toISOString(),
-        daysLeft: 30,
+        daysLeft: Math.max(0, Math.ceil((expiresAt - now) / 86400)),
         note: "Price lock does not transfer on secondary claims",
       });
     } catch (e: any) {
@@ -2322,7 +2386,7 @@ const threats = [
     }
   });
 
-  app.post("/api/nft/appeal", (req: any, res: any) => {
+  app.post("/api/nft/appeal", publicWriteLimiter, requireWallet, (req: any, res: any) => {
     const { wallet, message } = req.body;
     if (!wallet || !message?.trim()) return res.status(400).json({ error: "Wallet and message required" });
     const record = getAccess.get(wallet) as any;
@@ -2331,7 +2395,7 @@ const threats = [
   });
 
   // ── Analytics ──────────────────────────────────────
-  app.post("/api/analytics/event", (req: any, res: any) => {
+  app.post("/api/analytics/event", publicWriteLimiter, (req: any, res: any) => {
     const { wallet, event, panel, feature, meta } = req.body;
     if (!event) return res.status(400).json({ error: "Event required" });
     try {
@@ -2683,7 +2747,7 @@ const threats = [
   /* =================================================== */
 
   // Audit: GoPlus + Tenderly double-layer risk score
-  app.post("/api/protocol/audit", async (req: any, res: any) => {
+  app.post("/api/protocol/audit", apiLimiter, async (req: any, res: any) => {
     const { address, chainId = "1" } = req.body;
     if (!address) return res.status(400).json({ error: "address required" });
     const key = `protocol:audit:${chainId}:${address}`;
@@ -2794,7 +2858,7 @@ const threats = [
   });
 
   // Mint simulation: cost preview before user signs
-  app.post("/api/protocol/simulate-mint", async (req: any, res: any) => {
+  app.post("/api/protocol/simulate-mint", apiLimiter, async (req: any, res: any) => {
     const { walletAddress } = req.body;
     if (!walletAddress) return res.status(400).json({ error: "walletAddress required" });
     try {
@@ -2992,6 +3056,8 @@ const threats = [
   /* =================================================== */
 
   app.post("/api/protocol/moralis-webhook", (req: any, res: any) => {
+    const hookSecret = process.env.MORALIS_WEBHOOK_SECRET;
+    if (!hookSecret || req.query.secret !== hookSecret) return res.status(401).json({ error: "Unauthorized" });
     try {
       const payload = req.body;
       if (!payload) return res.status(400).json({ error: "Empty payload" });
@@ -3904,7 +3970,7 @@ Analyse each token based on the platform data context. The spotlight token shoul
 
   // GET /api/hub-ai — latest signals (requires points unlock)
   app.get("/api/hub-ai", (req: any, res: any) => {
-    const wallet = req.headers["x-wallet"] as string;
+    const wallet = sessionWallet(req);
     const now    = Math.floor(Date.now() / 1000);
 
     // Check flag
@@ -3919,7 +3985,7 @@ Analyse each token based on the platform data context. The spotlight token shoul
       // Gate off — return signals freely
     } else if (wallet) {
       const record = db.prepare(`SELECT * FROM nft_access WHERE wallet=?`).get(wallet) as any;
-      if (!record) return res.status(403).json({ error: "No NFT access" });
+      if (!record || record.revoked) return res.status(403).json({ error: "No NFT access" });
       // Check page access
       const pageOk = record.page_access_page === 'hub_ai' &&
                      record.page_access_expires_at &&
@@ -3957,7 +4023,7 @@ Analyse each token based on the platform data context. The spotlight token shoul
   });
 
   // Dismiss anomaly alert
-  app.post("/api/hub-ai/dismiss-anomaly", (req: any, res: any) => {
+  app.post("/api/hub-ai/dismiss-anomaly", requireAdmin, (req: any, res: any) => {
     const { id } = req.body;
     if (!id) return res.status(400).json({ error: "id required" });
     dismissAnomaly.run(id);
@@ -4928,7 +4994,7 @@ Analyse each token based on the platform data context. The spotlight token shoul
   });
 
   // ── POST /api/points/redeem-month — burn 500pts for free month ────────────
-  app.post("/api/points/redeem-month", (req: any, res: any) => {
+  app.post("/api/points/redeem-month", requireWallet, (req: any, res: any) => {
     const { wallet } = req.body;
     if (!wallet) return res.status(400).json({ error: "wallet required" });
 
@@ -4964,7 +5030,7 @@ Analyse each token based on the platform data context. The spotlight token shoul
 
   // ── POST /api/points/burn-page-access — variable cost + duration per page ──
   // Page configs: sniper=50pts/24hr | capital_flow_smart=25pts/12hr | capital_flow_whale=25pts/12hr
-  app.post("/api/points/burn-page-access", (req: any, res: any) => {
+  app.post("/api/points/burn-page-access", requireWallet, (req: any, res: any) => {
     const { wallet, page } = req.body;
     if (!wallet) return res.status(400).json({ error: "wallet required" });
     if (!page)   return res.status(400).json({ error: "page required" });
@@ -5169,7 +5235,10 @@ Analyse each token based on the platform data context. The spotlight token shoul
         t.amount >= request.sol_cost_lamports * 0.95 // 5% tolerance for rounding
       );
 
-      if (!received && updateAuthority) {
+      if (tx.transactionError || db.prepare(`SELECT 1 FROM sync_requests WHERE payment_tx=?`).get(txSignature))
+        return res.status(400).json({ error: "Transaction failed or already used" });
+
+      if (!received || !updateAuthority) {
         return res.status(400).json({ error: "Payment not detected to update authority address — check tx and try again" });
       }
 
@@ -5190,7 +5259,18 @@ Analyse each token based on the platform data context. The spotlight token shoul
   // ── GET /api/sync/requests — list all sync requests (owner sees all, admin sees own) ──
 
   // ── RPC Proxy ─────────────────────────────────────────────────────────────
-  app.post('/api/rpc', async (req: any, res: any) => {
+  const RPC_METHODS = new Set([
+    "getLatestBlockhash", "sendTransaction", "simulateTransaction", "getSignatureStatuses",
+    "getBlockHeight", "isBlockhashValid", "getAccountInfo", "getMultipleAccounts", "getBalance",
+    "getTokenAccountBalance", "getFeeForMessage", "getRecentPrioritizationFees",
+    "getMinimumBalanceForRentExemption", "getTransaction", "getSlot", "getEpochInfo",
+    "getVersion", "getGenesisHash",
+  ]);
+  const rpcLimiter = rateLimit({ windowMs: 60_000, max: 120, standardHeaders: true, legacyHeaders: false });
+  app.post('/api/rpc', rpcLimiter, async (req: any, res: any) => {
+    const calls = Array.isArray(req.body) ? req.body : [req.body];
+    if (calls.length > 10 || !calls.every((c: any) => RPC_METHODS.has(c?.method)))
+      return res.status(403).json({ error: "RPC method not allowed" });
     try {
       const heliusKey = process.env.HELIUS_API_B || process.env.HELIUS_API || '';
       const response = await axios.post(
