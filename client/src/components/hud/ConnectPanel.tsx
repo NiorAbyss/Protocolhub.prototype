@@ -7,7 +7,7 @@ import { ConnectionProvider, WalletProvider, useWallet, useConnection } from '@s
 import { PhantomWalletAdapter } from '@solana/wallet-adapter-phantom';
 import { SolflareWalletAdapter } from '@solana/wallet-adapter-solflare';
 import { BackpackWalletAdapter } from '@solana/wallet-adapter-backpack';
-import { Transaction, PublicKey, Connection } from '@solana/web3.js';
+import { Transaction, PublicKey, Connection, SystemProgram } from '@solana/web3.js';
 import { createTransferInstruction, getAssociatedTokenAddress, TOKEN_PROGRAM_ID } from '@solana/spl-token';
 
 /* ─── FONTS ─────────────────────────────────────────────────────────────── */
@@ -532,6 +532,12 @@ function MintPanel({
 
   const isBusy = step !== 'idle' && step !== 'done';
 
+  const [mintFeeSol, setMintFeeSol] = useState<number | null>(null);
+  useEffect(() => {
+    fetch('/api/nft/config').then(r => r.json())
+      .then(c => setMintFeeSol(c.mintFeeLamports / 1e9)).catch(() => {});
+  }, []);
+
   async function handleMint() {
     setStep('building');
     setError(null);
@@ -562,6 +568,13 @@ function MintPanel({
           await getAssociatedTokenAddress(mint, from),
           await getAssociatedTokenAddress(mint, to),
           from, Math.round(priceData.usdPrice * 1_000_000)));
+        // Mint fee: same transaction, same approval. Never charge if minting is not set up
+        if (!config.mintWallet || !config.mintFeeLamports) throw new Error('Minting is not set up yet. You were not charged.');
+        tx.add(SystemProgram.transfer({
+          fromPubkey: from,
+          toPubkey:   new PublicKey(config.mintWallet),
+          lamports:   config.mintFeeLamports,
+        }));
         tx.feePayer = from;
         setStep('signing');
         const latest = await connection.getLatestBlockhash('finalized');
@@ -723,7 +736,7 @@ onSuccess();
               <span style={{ fontSize: 11, color: C.cyan, marginLeft: 8, letterSpacing: 1 }}>USDC</span>
             </div>
             <div style={{ fontSize: 8, color: C.faint, marginTop: 3 }}>
-              + ~0.005 SOL network fee
+              + {mintFeeSol ?? '…'} SOL mint fee + small network fee
             </div>
           </div>
           <TierBadge tier={selectedTier} />
@@ -776,7 +789,7 @@ onSuccess();
         </button>
 
         <div style={{ fontSize: 8, color: C.faint, textAlign: 'center', marginTop: 8, letterSpacing: 1 }}>
-          Wallet signature required · USDC on Solana · No hidden fees
+          One approval · USDC price + SOL mint fee
         </div>
       </div>
     </div>
