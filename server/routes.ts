@@ -202,6 +202,15 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_nft_history_mint ON nft_history(mint);
 `);
 db.exec(`
+  CREATE TABLE IF NOT EXISTS nft_mints (
+    tx_sig       TEXT PRIMARY KEY,
+    wallet       TEXT NOT NULL,
+    mint_number  INTEGER NOT NULL,
+    mint         TEXT,
+    status       TEXT NOT NULL DEFAULT 'pending',
+    attempted_at INTEGER DEFAULT 0
+  );
+
   CREATE TABLE IF NOT EXISTS used_payments (
     tx_sig     TEXT PRIMARY KEY,
     wallet     TEXT NOT NULL,
@@ -1099,7 +1108,20 @@ async function fetchRSS(url: string, source: string, defaultTag: string): Promis
 /* ===================================================== */
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
-async function verifyUsdcPayment(txSignature: string, payer: string, minUsd: number) {
+// SOL the buyer pays on top of the price to cover creating their NFT
+const MINT_FEE_LAMPORTS = Math.round(Number(process.env.MINT_FEE_SOL || 0.023) * 1_000_000_000);
+
+// The mint fee goes to the minting wallet (the public half of UPDATE_AUTHORITY_KEYPAIR)
+async function getMintWallet(): Promise<string | null> {
+  try {
+    const bytes = JSON.parse(process.env.UPDATE_AUTHORITY_KEYPAIR || "[]");
+    if (bytes.length !== 64) return null;
+    const { PublicKey } = await import("@solana/web3.js");
+    return new PublicKey(Uint8Array.from(bytes.slice(32))).toBase58();
+  } catch { return null; }
+}
+
+async function verifyUsdcPayment(txSignature: string, payer: string, minUsd: number, fee?: { to: string; lamports: number }) {
   const key = process.env.HELIUS_API_B || process.env.HELIUS_API;
   let tx: any = null;
   for (let i = 0; i < 4 && !tx; i++) {          // Helius can lag a few seconds
@@ -1128,6 +1150,11 @@ async function verifyUsdcPayment(txSignature: string, payer: string, minUsd: num
     const sent = (tx.tokenTransfers || []).map((t: any) => `${t.tokenAmount} ${t.mint} ${t.fromUserAccount} -> ${t.toUserAccount}`);
     logSecurity.run("PAYMENT_MISMATCH", null, payer, `tx=${txSignature} ${sent.join("; ") || "no token transfers"}`, "medium");
     return { ok: false, error: "No matching USDC payment to the treasury." };
+  }
+  if (fee && payer !== fee.to && !(tx.nativeTransfers || []).some((t: any) =>
+    t.fromUserAccount === payer && t.toUserAccount === fee.to && Number(t.amount) >= fee.lamports)) {
+    logSecurity.run("PAYMENT_MISMATCH", null, payer, `tx=${txSignature} mint fee missing`, "medium");
+    return { ok: false, error: "The mint fee was not included in this payment." };
   }
   return { ok: true, amount: Number(paid.tokenAmount) };
 }
@@ -2117,9 +2144,11 @@ const threats = [
     return res.json({ history: entries, mint: req.params.mint });
   });
 
-  app.get("/api/nft/config", (_req: any, res: any) => {
-    res.set("Cache-Control", "public, max-age=300");
+  app.get("/api/nft/config", async (_req: any, res: any) => {
+    res.set("Cache-Control", "no-store");
     return res.json({
+      mintWallet:      await getMintWallet(),
+      mintFeeLamports: MINT_FEE_LAMPORTS,
       treasuryAddress: process.env.FOUNDER_WALLET ?? null,
       appealEmail:     process.env.APPEAL_EMAIL   ?? null,
     });
@@ -2147,12 +2176,31 @@ const threats = [
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) return res.status(400).json({ error: "Invalid wallet" });
   if ((getAccess.get(wallet) as any)?.revoked) return res.status(403).json({ error: "Access revoked" });
 
+  // Mints the NFT for a recorded payment. 202 makes the app try again without charging again.
+  const deliverNft = async () => {
+    try {
+      const nftMint = await ensureNftMinted(txSignature);
+      const record = getAccess.get(wallet) as any;
+      return res.json({ success: true, nftMint, mintNumber: record.mint_number, tier,
+        expiresAt: new Date(record.expires_at * 1000).toISOString(), daysLeft: 30 });
+    } catch (e: any) {
+      console.error("[MINT] NFT delivery failed:", e.message);
+      return res.status(202).json({ pending: true, error: "Payment received. Your NFT is still being created." });
+    }
+  };
+
+  // Payment already recorded but NFT not delivered yet: retry the mint only
+  const unfinished = db.prepare(`SELECT * FROM nft_mints WHERE tx_sig=? AND wallet=? AND status!='done'`).get(txSignature, wallet);
+  if (unfinished) return deliverNft();
+
   const minted   = (getMintCount.get() as any)?.total_minted || 0;
   const usdPrice = minted < 2000
     ? Number(process.env.EARLY_MINT_PRICE || 40)
     : Number(process.env.FULL_MINT_PRICE  || 70);
 
-  const check = await verifyUsdcPayment(txSignature, wallet, usdPrice);
+  const mintWallet = await getMintWallet();
+  if (!mintWallet) return res.status(202).json({ pending: true, error: "Minting is not set up yet." });
+  const check = await verifyUsdcPayment(txSignature, wallet, usdPrice, { to: mintWallet, lamports: MINT_FEE_LAMPORTS });
   if (!check.ok) return res.status(check.pending ? 202 : 400).json({ error: check.error, pending: check.pending, failed: check.failed });
 
   try {
@@ -2161,6 +2209,7 @@ const threats = [
       const mintNumber = ((getMintCount.get() as any)?.total_minted || 0) + 1;
       const expiresAt  = Math.floor(Date.now() / 1000) + 30 * 86400;
       grantAccess.run(wallet, tier, txSignature, expiresAt, mintNumber);
+      db.prepare(`INSERT INTO nft_mints (tx_sig, wallet, mint_number) VALUES (?, ?, ?)`).run(txSignature, wallet, mintNumber);
       db.prepare(`UPDATE nft_access SET original_price=?, price_locked=1, mint_tx_sig=? WHERE wallet=?`)
         .run(usdPrice, txSignature, wallet);
       incrementMint.run();
@@ -2168,8 +2217,7 @@ const threats = [
       return { mintNumber, expiresAt };
     })();
     logAudit.run("NFT_MINT", "system", wallet, `Mint #${result.mintNumber} price=$${usdPrice}`);
-    return res.json({ success: true, mintNumber: result.mintNumber, tier,
-      expiresAt: new Date(result.expiresAt * 1000).toISOString(), daysLeft: 30 });
+    return await deliverNft();
   } catch (e: any) {
     if (String(e.message).includes("UNIQUE"))
       return res.status(409).json({ error: "This payment was already used." });
@@ -5315,6 +5363,74 @@ Analyse each token based on the platform data context. The spotlight token shoul
      NFT_COLLECTION_ID        — collection mint address
      NFT_METADATA_URI         — base metadata URI
    ─────────────────────────────────────────────────────────────────────────── */
+const mintingNow = new Set<string>();
+
+async function ensureNftMinted(txSig: string): Promise<string> {
+  const row = db.prepare(`SELECT * FROM nft_mints WHERE tx_sig=?`).get(txSig) as any;
+  if (!row) throw new Error("No mint record for this payment");
+  if (row.status === "done") return row.mint;
+  if (mintingNow.has(txSig)) throw new Error("Mint already in progress");
+  mintingNow.add(txSig);
+  try {
+    const keyBytes = JSON.parse(process.env.UPDATE_AUTHORITY_KEYPAIR || "[]");
+    const collection = (process.env.NFT_COLLECTION_ID || "").trim();
+    if (!keyBytes.length || !collection) throw new Error("UPDATE_AUTHORITY_KEYPAIR or NFT_COLLECTION_ID not set");
+
+    const core   = await import("@metaplex-foundation/umi");
+    const bundle = await import("@metaplex-foundation/umi-bundle-defaults");
+    const token  = await import("@metaplex-foundation/mpl-token-metadata");
+    const umi = bundle.createUmi(`https://mainnet.helius-rpc.com/?api-key=${process.env.HELIUS_API || ""}`);
+    umi.use(core.keypairIdentity(umi.eddsa.createKeypairFromSecretKey(new Uint8Array(keyBytes))));
+    umi.use(token.mplTokenMetadata());
+
+    const finish = (mint: string) => {
+      db.transaction(() => {
+        db.prepare(`UPDATE nft_mints SET mint=?, status='done' WHERE tx_sig=?`).run(mint, txSig);
+        db.prepare(`UPDATE nft_access SET mint_address=? WHERE wallet=?`).run(mint, row.wallet);
+        db.prepare(`UPDATE nft_history SET mint=? WHERE tx_sig=?`).run(mint, txSig);
+      })();
+      console.log(`[MINT] #${row.mint_number} ${mint} sent to ${row.wallet}`);
+      return mint;
+    };
+
+    // An earlier attempt may have succeeded without us hearing back: never mint twice
+    const now = Math.floor(Date.now() / 1000);
+    if (row.mint) {
+      if (await umi.rpc.accountExists(core.publicKey(row.mint))) return finish(row.mint);
+      if (now - row.attempted_at < 180) throw new Error("Waiting for the earlier attempt");
+    }
+
+    const mint = core.generateSigner(umi);
+    db.prepare(`UPDATE nft_mints SET mint=?, attempted_at=? WHERE tx_sig=?`).run(mint.publicKey.toString(), now, txSig);
+
+    const create = token.createNft(umi, {
+      mint,
+      name: `Protocol Genesis #${row.mint_number}`,
+      symbol: "PGEN",
+      uri: `https://${process.env.SITE_DOMAIN || "protocolhub.space"}/api/nft/metadata/${row.mint_number}`,
+      sellerFeeBasisPoints: core.percentAmount(6),
+      tokenOwner: core.publicKey(row.wallet),
+      collection: core.some({ key: core.publicKey(collection), verified: false }),
+    });
+    const verify = token.verifyCollectionV1(umi, {
+      metadata: token.findMetadataPda(umi, { mint: mint.publicKey }),
+      collectionMint: core.publicKey(collection),
+      authority: umi.identity,
+    });
+    const options = { confirm: { commitment: "confirmed" as const } };
+    const both = create.add(verify);
+    if (both.fitsInOneTransaction(umi)) {
+      await both.sendAndConfirm(umi, options);
+    } else {
+      await create.sendAndConfirm(umi, options);
+      await verify.sendAndConfirm(umi, options).catch((e: any) => console.error("[MINT] collection verify failed:", e.message));
+    }
+    return finish(mint.publicKey.toString());
+  } finally {
+    mintingNow.delete(txSig);
+  }
+}
+
 async function runMetaplexSync(requestId: number): Promise<void> {
   const request = db.prepare(`SELECT * FROM sync_requests WHERE id=?`).get(requestId) as any;
   if (!request) return;
